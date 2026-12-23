@@ -1,0 +1,445 @@
+name: CI & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+  attestations: write
+  security-events: write
+  actions: read
+
+jobs:
+  lint:
+    uses: DontKwo/ai-dev-tools/.github/workflows/reusable-lint.yml@main
+    with:
+      check-sync: false
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: rust
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+          - language: java-kotlin
+            build-mode: manual
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 for Kotlin analysis
+        if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Build Android Kotlin sources for CodeQL
+        if: matrix.language == 'java-kotlin'
+        working-directory: apps/android
+        run: |
+          chmod +x gradlew
+          ./gradlew compileDebugKotlin --console=plain
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  test:
+    name: Core, WASM & Web Verification
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install web deps and Playwright
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm install --no-save playwright
+
+      - name: Build WASM scanner module
+        run: |
+          wasm-pack build crates/vibeguard-wasm --target web --out-dir ../../wasm-pkg
+          mkdir -p apps/web/node_modules/vibeguard-wasm
+          cp -r wasm-pkg/. apps/web/node_modules/vibeguard-wasm/
+
+      - name: Test and build web UI
+        working-directory: apps/web
+        run: |
+          npm test
+          npm run build
+
+      - name: Visual UI & screenshot layout verification
+        working-directory: apps/web
+        run: |
+          npx playwright install --with-deps chromium
+          npm run verify:ui
+
+      - name: Upload built WASM pkg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-pkg
+          path: wasm-pkg/*
+          if-no-files-found: error
+
+      - name: Upload web dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: apps/web/dist/
+          if-no-files-found: error
+
+      - name: Upload fresh screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: fresh-screenshots
+          path: assets/screenshots/*.png
+          if-no-files-found: error
+
+  build:
+    name: Build & Self-Test Desktop (${{ matrix.os }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
+
+      - name: Install web dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Download WASM pkg artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: wasm-pkg
+          path: apps/web/node_modules/vibeguard-wasm
+
+      - name: Build React 19 UI bundle for Tauri embedding
+        working-directory: apps/web
+        run: npm run build
+
+      - name: Build & Self-Test Windows Release
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --release -p vibeguard-cli -p vibeguardd
+          cargo build --release --manifest-path apps/desktop/Cargo.toml
+          .\target\release\vibeguardctl.exe --self-test
+          .\target\release\vibeguardd.exe --self-test
+          .\apps\desktop\target\release\vibeguard-desktop.exe --self-test
+          New-Item -ItemType Directory -Force -Path release-dist | Out-Null
+          Copy-Item .\apps\desktop\target\release\vibeguard-desktop.exe release-dist\VibeGuard-Windows.exe
+
+      - name: Build & Self-Test macOS Universal Release
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release -p vibeguard-cli -p vibeguardd --target aarch64-apple-darwin
+          cargo build --release -p vibeguard-cli -p vibeguardd --target x86_64-apple-darwin
+          cargo build --release --manifest-path apps/desktop/Cargo.toml --target aarch64-apple-darwin
+          cargo build --release --manifest-path apps/desktop/Cargo.toml --target x86_64-apple-darwin
+          mkdir -p release-dist/VibeGuard-macOS
+          lipo -create -output release-dist/VibeGuard-macOS/VibeGuard \
+            apps/desktop/target/aarch64-apple-darwin/release/vibeguard-desktop \
+            apps/desktop/target/x86_64-apple-darwin/release/vibeguard-desktop
+          lipo -create -output release-dist/VibeGuard-macOS/vibeguardctl \
+            target/aarch64-apple-darwin/release/vibeguardctl \
+            target/x86_64-apple-darwin/release/vibeguardctl
+          lipo -create -output release-dist/VibeGuard-macOS/vibeguardd \
+            target/aarch64-apple-darwin/release/vibeguardd \
+            target/x86_64-apple-darwin/release/vibeguardd
+          release-dist/VibeGuard-macOS/VibeGuard --self-test
+          release-dist/VibeGuard-macOS/vibeguardctl --self-test
+          release-dist/VibeGuard-macOS/vibeguardd --self-test
+          (cd release-dist && zip -r VibeGuard-macOS.zip VibeGuard-macOS)
+          rm -rf release-dist/VibeGuard-macOS
+
+      - name: Build & Self-Test Linux Release
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release -p vibeguard-cli -p vibeguardd
+          cargo build --release --manifest-path apps/desktop/Cargo.toml
+          ./target/release/vibeguardctl --self-test
+          ./target/release/vibeguardd --self-test
+          ./apps/desktop/target/release/vibeguard-desktop --self-test
+          mkdir -p release-dist/VibeGuard-Linux
+          cp apps/desktop/target/release/vibeguard-desktop release-dist/VibeGuard-Linux/vibeguard
+          cp target/release/vibeguardctl release-dist/VibeGuard-Linux/vibeguardctl
+          cp target/release/vibeguardd release-dist/VibeGuard-Linux/vibeguardd
+          tar -czf release-dist/VibeGuard-Linux.tar.gz -C release-dist VibeGuard-Linux
+          rm -rf release-dist/VibeGuard-Linux
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.os }}
+          path: release-dist/*
+          if-no-files-found: error
+
+  build-android:
+    name: Build & Test Android APK from Source
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust & Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Setup Android NDK & cargo-ndk
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+
+      - name: Build Rust JNI scanner libraries
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          cargo install cargo-ndk --locked
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/android/app/src/main/jniLibs build --release -p vibeguard-jni
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Test and assemble release APK
+        working-directory: apps/android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          KEYSTORE_TMP=""
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            KEYSTORE_TMP="$(mktemp /tmp/vibeguard-ks-XXXXXX.jks)"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_TMP"
+            export ANDROID_KEYSTORE_PATH="$KEYSTORE_TMP"
+          fi
+          ./gradlew testDebugUnitTest assembleRelease --console=plain
+          if [ -n "$KEYSTORE_TMP" ]; then rm -f "$KEYSTORE_TMP"; fi
+          mkdir -p ../../release-dist
+          APK_PATH="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          cp "$APK_PATH" ../../release-dist/VibeGuard-Android.apk
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-android
+          path: release-dist/VibeGuard-Android.apk
+          if-no-files-found: error
+
+  pages:
+    name: Deploy Browser Scanner to GitHub Pages
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web-dist
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web-dist
+
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  release:
+    name: Publish Semantic Release
+    needs: [build, build-android, codeql]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Collect release assets and checksums
+        run: |
+          mkdir -p release-dist
+          find artifacts -maxdepth 2 -type f \( -name "*.exe" -o -name "*.zip" -o -name "*.tar.gz" -o -name "*.apk" \) -exec cp {} release-dist/ \;
+          (cd release-dist && sha256sum * > SHA256SUMS.txt)
+
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: release-dist/VibeGuard-sbom.spdx.json
+          upload-artifact: false
+
+      - name: Attest Build Provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: "release-dist/*"
+
+      - name: Resolve auto-incrementing vX.Y.Z release tag
+        id: version
+        run: |
+          python3 -c '
+          import os, re, subprocess
+          subprocess.run(["git", "fetch", "--tags", "--force"], check=True)
+          def parse_ver(s):
+              m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)$", s.strip())
+              return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+          raw_tags = subprocess.check_output(["git", "tag", "--list", "v*"], text=True).splitlines()
+          existing = {t.strip() for t in raw_tags if t.strip()}
+          parsed = [parse_ver(t) for t in existing]
+          parsed = [v for v in parsed if v]
+          ref = os.environ.get("GITHUB_REF", "")
+          head_tags = [parse_ver(t) for t in subprocess.check_output(["git", "tag", "--points-at", "HEAD", "--list", "v*"], text=True).splitlines()]
+          head_tags = [v for v in head_tags if v]
+          if ref.startswith("refs/tags/v"):
+              target = parse_ver(ref[len("refs/tags/"):]) or (0, 1, 0)
+          elif head_tags:
+              target = sorted(head_tags)[-1]
+          else:
+              highest = max(parsed) if parsed else (0, 1, 0)
+              candidate = f"v{highest[0]}.{highest[1]}.{highest[2]}"
+              if candidate in existing:
+                  highest = (highest[0], highest[1], highest[2] + 1)
+              target = highest
+          tag = f"v{target[0]}.{target[1]}.{target[2]}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"tag={tag}\n")
+          '
+
+      - name: Tag commit on main
+        if: startsWith(github.ref, 'refs/heads/main')
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f "${{ steps.version.outputs.tag }}" "${{ github.sha }}"
+          git push -f origin "${{ steps.version.outputs.tag }}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: VibeGuard ${{ steps.version.outputs.tag }}
+          files: release-dist/*
+          generate_release_notes: true
+          prerelease: false
+          make_latest: true
+
+  update-screenshots:
+    name: Refresh Out-of-Sync Screenshots
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]' && !contains(github.event.head_commit.message, '[skip ci]')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download fresh screenshots
+        uses: actions/download-artifact@v4
+        with:
+          name: fresh-screenshots
+          path: fresh-screenshots
+
+      - name: Commit updated screenshots when changed
+        run: |
+          cp fresh-screenshots/*.png assets/screenshots/
+          if [ -n "$(git status --porcelain assets/screenshots)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add assets/screenshots
+            git commit -m "chore(screenshots): refresh app screenshots [skip ci]"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
+          fi

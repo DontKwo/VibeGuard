@@ -1,0 +1,70 @@
+package dev.dontkwo.vibeguard
+
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class ComposeUiAuditTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun exercisesAllAndroidNavigationAndControls() {
+        var pickCount = 0
+        var applyCount = 0
+        var stopCount = 0
+        val blocked = mutableStateListOf<String>()
+        val sampleAudits = listOf(
+            InstalledAppAudit(
+                packageName = "com.example.sample",
+                label = "Sample App",
+                highRiskPermissions = listOf("android.permission.SYSTEM_ALERT_WINDOW"),
+                signerSha256 = "abcd1234abcd1234",
+                signerChanged = false,
+            ),
+        )
+
+        composeRule.setContent {
+            VibeGuardAndroidScreen(
+                summary = "Ready to inspect APK",
+                audits = sampleAudits,
+                blockedPackages = blocked,
+                onPickApk = { pickCount += 1 },
+                onToggleBlock = { pkg ->
+                    if (blocked.contains(pkg)) blocked.remove(pkg) else blocked.add(pkg)
+                },
+                onApplyVpn = { applyCount += 1 },
+                onStopVpn = { stopCount += 1 },
+            )
+        }
+
+        composeRule.onNodeWithTag("theme.toggle").performClick()
+        composeRule.onNodeWithTag("scan.pick_apk").performClick()
+        assertEquals(1, pickCount)
+
+        composeRule.onNodeWithTag("nav.audit").performClick()
+        composeRule.onNodeWithTag("audit.inspect").performClick()
+        composeRule.onNodeWithText("com.example.sample", substring = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("nav.network").performClick()
+        composeRule.onNodeWithTag("vpn.toggle_app").performClick()
+        assertTrue(blocked.contains("com.example.sample"))
+        composeRule.onNodeWithTag("vpn.apply").performClick()
+        composeRule.onNodeWithTag("vpn.stop").performClick()
+        assertEquals(1, applyCount)
+        assertEquals(1, stopCount)
+
+        composeRule.onNodeWithTag("nav.check").performClick()
+        composeRule.onNodeWithText("Ready to inspect APK").assertIsDisplayed()
+    }
+}

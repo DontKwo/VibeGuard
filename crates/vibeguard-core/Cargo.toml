@@ -1,0 +1,20 @@
+[package]
+name = "vibeguard-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Memory-safe static file, package, archive, and repository analyzer for VibeGuard"
+
+[dependencies]
+ar = { workspace = true }
+blake3 = { workspace = true }
+flate2 = { workspace = true }
+goblin = { workspace = true }
+hex = { workspace = true }
+plist = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
+yara-x = { workspace = true }
+zip = { workspace = true }

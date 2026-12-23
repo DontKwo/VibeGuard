@@ -1,0 +1,25 @@
+[package]
+name = "vibeguard-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "VibeGuard Tauri v2 desktop shell running unelevated with local vibeguardd IPC"
+
+[workspace]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2.13.1", features = [] }
+vibeguard-core = { path = "../../crates/vibeguard-core" }
+vibeguard-platform = { path = "../../crates/vibeguard-platform" }
+vibeguard-policy = { path = "../../crates/vibeguard-policy" }
+
+[build-dependencies]
+tauri-build = "2.5.6"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+opt-level = "s"

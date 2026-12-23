@@ -1,0 +1,16 @@
+[package]
+name = "vibeguard-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI scanner, self-test runner, and recovery utility for VibeGuard"
+
+[[bin]]
+name = "vibeguardctl"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { workspace = true }
+vibeguard-core = { path = "../../crates/vibeguard-core" }
+vibeguard-platform = { path = "../../crates/vibeguard-platform" }
+vibeguard-policy = { path = "../../crates/vibeguard-policy" }
