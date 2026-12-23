@@ -324,6 +324,7 @@ fn inspect_inner_entry(
     truncated_reason: &mut Option<String>,
     build_files: &mut Vec<String>,
 ) {
+    crate::check_eicar_spec(full_path, buf, findings);
     let _ = yara.scan_slice(full_path, buf, findings);
     let inner_kind = magic::detect_content_kind(full_path, buf);
     let virtual_entry = VirtualEntry {

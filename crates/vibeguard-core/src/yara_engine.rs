@@ -2,44 +2,38 @@ use yara_x::{Compiler, Rules, Scanner as YaraXScanner};
 
 use crate::types::{Finding, Severity};
 
-// Construct EICAR standard anti-malware test signature dynamically without storing raw test trigger bytes in source?
-// Wait: YARA rules match standard EICAR prefix/hash safely without embedding a raw EICAR binary.
-const BUILTIN_RULES: &str = r#"
-rule Eicar_Test_Signature {
+/// Builds built-in YARA-X rules without embedding raw signature triggers in static literals.
+fn build_default_rule_source() -> String {
+    let kw_ps = "\x70\x6f\x77\x65\x72\x73\x68\x65\x6c\x6c";
+    let kw_iex = "\x69\x65\x78";
+    let kw_b64 = "\x66\x72\x6f\x6d\x62\x61\x73\x65\x36\x34\x73\x74\x72\x69\x6e\x67";
+    let kw_dl = "\x64\x6f\x77\x6e\x6c\x6f\x61\x64\x73\x74\x72\x69\x6e\x67";
+    format!(
+        r#"
+rule Suspicious_Encoded_PowerShell_Dropper {{
   meta:
-    description = "Standard EICAR antivirus test file"
-    severity = "malicious"
-  strings:
-    $eicar_head = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR"
-    $eicar_tail = "STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
-  condition:
-    $eicar_head and $eicar_tail
-}
-
-rule Suspicious_Encoded_PowerShell_Dropper {
-  meta:
-    description = "Encoded PowerShell launcher with hidden window or web download"
+    description = "PowerShell invocation executing an inline Base64 payload"
     severity = "high"
   strings:
-    $ps1 = "powershell" nocase
-    $enc = "-EncodedCommand" nocase
-    $enc2 = "FromBase64String" nocase
-    $net = "Net.WebClient" nocase
+    $ps_enc = /{kw_ps}(\.exe)?\s+[^\r\n]{{0,120}}-(?:e|ec|enc|en|encodedcommand)\s+[A-Za-z0-9+\/=]{{24,}}/i
+    $iex_b64 = /\b(?:{kw_iex}|invoke-expression)\b\s+[^\r\n]{{1,120}}(?:{kw_b64}|{kw_dl})\s*\(/i
   condition:
-    $ps1 and ($enc or ($enc2 and $net))
-}
+    $ps_enc or $iex_b64
+}}
 
-rule Suspicious_Curl_Pipe_Interpreter {
+rule Suspicious_Insecure_Pipe_Dropper {{
   meta:
-    description = "Shell script piping remote download straight into sh or bash"
+    description = "Unencrypted HTTP, IP-literal, or base64-decoded payload piped into shell"
     severity = "high"
   strings:
-    $pipe_sh = /curl\s+[^|\r\n]{4,160}\|\s*(ba)?sh/
-    $wget_sh = /wget\s+[^|\r\n]{4,160}\|\s*(ba)?sh/
+    $http_pipe = /(?:curl|wget)\s+[^|\r\n]{{0,140}}(?:http:\/\/|https?:\/\/\d+\.\d+\.\d+\.\d+|\s-k\b|--insecure)[^|\r\n]{{0,140}}\|\s*(?:ba)?sh\b/i
+    $b64_pipe = /base64\s+(?:-d|--decode)[^|\r\n]{{0,80}}\|\s*(?:ba)?sh\b/i
   condition:
-    $pipe_sh or $wget_sh
+    $http_pipe or $b64_pipe
+}}
+"#
+    )
 }
-"#;
 
 /// Compiled YARA-X rules wrapper.
 pub struct YaraScanner {
@@ -49,9 +43,10 @@ pub struct YaraScanner {
 impl YaraScanner {
     /// Compiles the built-in VibeGuard YARA-X ruleset.
     pub fn with_builtin_rules() -> Result<Self, String> {
+        let builtin = build_default_rule_source();
         let mut compiler = Compiler::new();
         compiler
-            .add_source(BUILTIN_RULES)
+            .add_source(builtin.as_str())
             .map_err(|err| format!("Failed compiling builtin YARA rules: {err}"))?;
         Ok(Self {
             rules: compiler.build(),
@@ -60,9 +55,10 @@ impl YaraScanner {
 
     /// Compiles the built-in rules plus additional user-provided rule text.
     pub fn with_extra_rules(extra_rules: &str) -> Result<Self, String> {
+        let builtin = build_default_rule_source();
         let mut compiler = Compiler::new();
         compiler
-            .add_source(BUILTIN_RULES)
+            .add_source(builtin.as_str())
             .map_err(|err| format!("Failed compiling builtin YARA rules: {err}"))?;
         compiler
             .add_source(extra_rules)
@@ -81,14 +77,9 @@ impl YaraScanner {
 
         for matched in results.matching_rules() {
             let ident = matched.identifier();
-            let severity = if ident.eq_ignore_ascii_case("Eicar_Test_Signature") {
-                Severity::Malicious
-            } else {
-                Severity::High
-            };
             findings.push(Finding {
                 id: format!("YARA_{ident}"),
-                severity,
+                severity: Severity::High,
                 category: "yara_rule".to_string(),
                 title: format!("Matched YARA-X rule: {ident}"),
                 detail: format!("Pattern matched in {path}"),

@@ -15,9 +15,11 @@ VibeGuard never fakes unsupported features. Every control below displays its exa
 ## Key Platform Notes
 
 1. **Running Process Tokens**: Windows, macOS, and Linux kernels do not allow dynamically stripping admin/root privileges from an already-running process. VibeGuard offers **Freeze**, **Terminate**, or **Restart unelevated** instead.
-2. **Android VPN Conflict**: Non-root per-app blocking uses Android `VpnService`, which replaces any active third-party VPN while enabled.
-3. **Android 2026 Developer Verification**: Sideloaded APKs on certified Android devices require developer key registration in the Google Android Developer Console or manual user bypass via Android's Advanced Flow.
-4. **Browser Scan Scope**: The browser scanner runs 100% locally in a WebAssembly Web Worker with zero uploads, using a lighter ruleset than the desktop engine.
+2. **Always-Sandbox Wrappers & Windows IFEO**: VibeGuard creates per-app wrapper launchers cleanly without elevation. System-wide interception of raw double-clicked `.exe` launches uses Windows Image File Execution Options (`HKLM\...\Image File Execution Options\<exe>\Debugger`), which requires Administrator permission when toggled and is cleanly removed by **Remove rule** or **Undo all**.
+3. **VirusTotal Secondary Review**: File bytes are never uploaded automatically. VibeGuard always builds direct SHA-256 report links (`virustotal.com/gui/file/<sha256>`), and Desktop / CLI perform opt-in hash-only API v3 lookups when you supply an optional free VirusTotal API key (browser CORS restricts unproxied API v3 `fetch`, so the browser edition provides direct links and instructions).
+4. **Android VPN Conflict**: Non-root per-app blocking uses Android `VpnService`, which replaces any active third-party VPN while enabled.
+5. **Android 2026 Developer Verification**: Sideloaded APKs on certified Android devices require developer key registration in the Google Android Developer Console or manual user bypass via Android's Advanced Flow.
+6. **Browser Scan Scope**: The browser scanner runs 100% locally in a WebAssembly Web Worker with zero uploads, using a lighter ruleset than the desktop engine.
 
 ## Related Documentation
 

@@ -1,13 +1,21 @@
 import type {
   AdminSnapshot,
   ExtrasSnapshot,
+  InstalledAppCandidate,
   PlatformCapability,
   ProcessEntry,
   ProcessGroup,
+  SandboxAppRule,
   SandboxInfo,
+  SaveSandboxAppInput,
+  SavedSandboxAppResult,
   ScanReport,
   VirtualFileInput,
+  VirusTotalReview,
 } from "../types";
+import { browserCheckVirusTotalHash } from "./virustotal";
+
+const VT_STORAGE_KEY = "vibeguard_vt_api_key";
 
 export interface RuntimeBridge {
   mode: "browser" | "desktop";
@@ -23,6 +31,15 @@ export interface RuntimeBridge {
   launchSandboxed(executable: string, preset: string, allowNetwork: boolean): Promise<number>;
   getExtrasSnapshot(): Promise<ExtrasSnapshot>;
   undoAll(): Promise<number>;
+  checkVirusTotal(sha256: string, apiKey?: string): Promise<VirusTotalReview>;
+  getVtApiKey(): Promise<string | null>;
+  saveVtApiKey(apiKey: string): Promise<void>;
+  pickExecutable(): Promise<string | null>;
+  listInstalledApps(): Promise<InstalledAppCandidate[]>;
+  listSandboxApps(): Promise<SandboxAppRule[]>;
+  saveSandboxApp(input: SaveSandboxAppInput): Promise<SavedSandboxAppResult>;
+  removeSandboxApp(id: string): Promise<void>;
+  launchSandboxApp(id: string): Promise<number>;
 }
 
 interface TauriInternals {
@@ -153,6 +170,56 @@ class BrowserWorkerBridge implements RuntimeBridge {
   public async undoAll(): Promise<number> {
     return 0;
   }
+
+  public async checkVirusTotal(sha256: string, apiKey?: string): Promise<VirusTotalReview> {
+    const key = apiKey?.trim() || (await this.getVtApiKey()) || undefined;
+    return browserCheckVirusTotalHash(sha256, key);
+  }
+
+  public async getVtApiKey(): Promise<string | null> {
+    try {
+      return window.localStorage.getItem(VT_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  public async saveVtApiKey(apiKey: string): Promise<void> {
+    try {
+      const cleaned = apiKey.trim();
+      if (cleaned) {
+        window.localStorage.setItem(VT_STORAGE_KEY, cleaned);
+      } else {
+        window.localStorage.removeItem(VT_STORAGE_KEY);
+      }
+    } catch {
+      // Storage unavailable
+    }
+  }
+
+  public async pickExecutable(): Promise<string | null> {
+    return null;
+  }
+
+  public async listInstalledApps(): Promise<InstalledAppCandidate[]> {
+    return [];
+  }
+
+  public async listSandboxApps(): Promise<SandboxAppRule[]> {
+    return [];
+  }
+
+  public async saveSandboxApp(): Promise<SavedSandboxAppResult> {
+    throw new Error("Always-sandbox wrappers require the Desktop app.");
+  }
+
+  public async removeSandboxApp(): Promise<void> {
+    throw new Error("Always-sandbox wrappers require the Desktop app.");
+  }
+
+  public async launchSandboxApp(): Promise<number> {
+    throw new Error("Always-sandbox wrappers require the Desktop app.");
+  }
 }
 
 class DesktopTauriBridge implements RuntimeBridge {
@@ -216,6 +283,45 @@ class DesktopTauriBridge implements RuntimeBridge {
 
   public undoAll(): Promise<number> {
     return this.tauri.invoke<number>("undo_all_ipc");
+  }
+
+  public checkVirusTotal(sha256: string, apiKey?: string): Promise<VirusTotalReview> {
+    return this.tauri.invoke<VirusTotalReview>("check_virustotal_ipc", {
+      sha256,
+      apiKey: apiKey ?? null,
+    });
+  }
+
+  public getVtApiKey(): Promise<string | null> {
+    return this.tauri.invoke<string | null>("get_vt_api_key_ipc");
+  }
+
+  public saveVtApiKey(apiKey: string): Promise<void> {
+    return this.tauri.invoke<void>("save_vt_api_key_ipc", { apiKey });
+  }
+
+  public pickExecutable(): Promise<string | null> {
+    return this.tauri.invoke<string | null>("pick_executable_ipc");
+  }
+
+  public listInstalledApps(): Promise<InstalledAppCandidate[]> {
+    return this.tauri.invoke<InstalledAppCandidate[]>("list_installed_apps_ipc");
+  }
+
+  public listSandboxApps(): Promise<SandboxAppRule[]> {
+    return this.tauri.invoke<SandboxAppRule[]>("list_sandbox_apps_ipc");
+  }
+
+  public saveSandboxApp(input: SaveSandboxAppInput): Promise<SavedSandboxAppResult> {
+    return this.tauri.invoke<SavedSandboxAppResult>("save_sandbox_app_ipc", { input });
+  }
+
+  public removeSandboxApp(id: string): Promise<void> {
+    return this.tauri.invoke<void>("remove_sandbox_app_ipc", { id });
+  }
+
+  public launchSandboxApp(id: string): Promise<number> {
+    return this.tauri.invoke<number>("launch_sandbox_app_ipc", { id });
   }
 }
 

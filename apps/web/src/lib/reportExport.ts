@@ -16,6 +16,7 @@ export function formatReportMarkdown(report: ScanReport): string {
     `- **Size:** ${report.size_bytes} bytes`,
     `- **SHA-256:** \`${report.sha256}\``,
     `- **BLAKE3:** \`${report.blake3}\``,
+    `- **VirusTotal SHA-256 Link:** https://www.virustotal.com/gui/file/${report.sha256}`,
     `- **Engine Profile:** ${report.engine_profile}`,
     "",
     "## Reasons",

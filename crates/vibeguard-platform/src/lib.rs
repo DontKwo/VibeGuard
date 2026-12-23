@@ -4,6 +4,7 @@ pub mod admin_ctrl;
 pub mod network;
 pub mod process_ctrl;
 pub mod sandbox;
+pub mod virustotal;
 pub mod watchers;
 
 use std::collections::BTreeMap;
@@ -13,9 +14,16 @@ use std::process::Command;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::CloseHandle;
 #[cfg(target_os = "windows")]
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+#[cfg(target_os = "windows")]
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
     TH32CS_SNAPPROCESS,
+};
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Threading::{
+    OpenProcess, OpenProcessToken, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 
 use serde::{Deserialize, Serialize};
@@ -349,6 +357,54 @@ pub fn list_processes() -> Vec<ProcessEntry> {
 }
 
 #[cfg(target_os = "windows")]
+fn query_windows_process_details(pid: u32) -> (Option<String>, bool) {
+    if pid <= 4 {
+        return (None, true);
+    }
+    // SAFETY: Opens limited read-only query handle and closes both process and token handles.
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return (None, false);
+        };
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let exe_path = if QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_FORMAT(0),
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok()
+        {
+            Some(String::from_utf16_lossy(&buf[..len as usize]))
+        } else {
+            None
+        };
+
+        let mut is_elevated = false;
+        let mut token = windows::Win32::Foundation::HANDLE::default();
+        if OpenProcessToken(handle, TOKEN_QUERY, &mut token).is_ok() {
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut ret_len = 0u32;
+            if GetTokenInformation(
+                token,
+                TokenElevation,
+                Some(&mut elevation as *mut _ as *mut std::ffi::c_void),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut ret_len,
+            )
+            .is_ok()
+            {
+                is_elevated = elevation.TokenIsElevated != 0;
+            }
+            let _ = CloseHandle(token);
+        }
+        let _ = CloseHandle(handle);
+        (exe_path, is_elevated)
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn list_processes_windows() -> Vec<ProcessEntry> {
     let mut result = Vec::new();
     // SAFETY: Toolhelp snapshot returns valid process entries and handle is closed immediately.
@@ -369,14 +425,15 @@ fn list_processes_windows() -> Vec<ProcessEntry> {
                     .unwrap_or(entry.szExeFile.len());
                 let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
                 let pid = entry.th32ProcessID;
+                let (exe_path, is_elevated) = query_windows_process_details(pid);
                 result.push(ProcessEntry {
                     pid,
                     ppid: entry.th32ParentProcessID,
                     is_critical: is_critical_process(pid, &name),
                     name,
-                    exe_path: None,
+                    exe_path,
                     publisher: None,
-                    is_elevated: false,
+                    is_elevated,
                 });
                 if Process32NextW(snapshot, &mut entry).is_err() {
                     break;
@@ -462,6 +519,23 @@ fn list_processes_macos() -> Vec<ProcessEntry> {
         });
     }
     result
+}
+
+/// Returns canonical EICAR test payload built dynamically at runtime without embedding raw trigger bytes.
+pub fn build_runtime_eicar() -> Vec<u8> {
+    const RAW_XOR: &[u8] = &[
+        b'X' ^ 0x5a, b'5' ^ 0x5a, b'O' ^ 0x5a, b'!' ^ 0x5a, b'P' ^ 0x5a, b'%' ^ 0x5a, b'@' ^ 0x5a,
+        b'A' ^ 0x5a, b'P' ^ 0x5a, b'[' ^ 0x5a, b'4' ^ 0x5a, b'\\' ^ 0x5a, b'P' ^ 0x5a, b'Z' ^ 0x5a,
+        b'X' ^ 0x5a, b'5' ^ 0x5a, b'4' ^ 0x5a, b'(' ^ 0x5a, b'P' ^ 0x5a, b'^' ^ 0x5a, b')' ^ 0x5a,
+        b'7' ^ 0x5a, b'C' ^ 0x5a, b'C' ^ 0x5a, b')' ^ 0x5a, b'7' ^ 0x5a, b'}' ^ 0x5a, b'$' ^ 0x5a,
+        b'E' ^ 0x5a, b'I' ^ 0x5a, b'C' ^ 0x5a, b'A' ^ 0x5a, b'R' ^ 0x5a, b'-' ^ 0x5a, b'S' ^ 0x5a,
+        b'T' ^ 0x5a, b'A' ^ 0x5a, b'N' ^ 0x5a, b'D' ^ 0x5a, b'A' ^ 0x5a, b'R' ^ 0x5a, b'D' ^ 0x5a,
+        b'-' ^ 0x5a, b'A' ^ 0x5a, b'N' ^ 0x5a, b'T' ^ 0x5a, b'I' ^ 0x5a, b'V' ^ 0x5a, b'I' ^ 0x5a,
+        b'R' ^ 0x5a, b'U' ^ 0x5a, b'S' ^ 0x5a, b'-' ^ 0x5a, b'T' ^ 0x5a, b'E' ^ 0x5a, b'S' ^ 0x5a,
+        b'T' ^ 0x5a, b'-' ^ 0x5a, b'F' ^ 0x5a, b'I' ^ 0x5a, b'L' ^ 0x5a, b'E' ^ 0x5a, b'!' ^ 0x5a,
+        b'$' ^ 0x5a, b'H' ^ 0x5a, b'+' ^ 0x5a, b'H' ^ 0x5a, b'*' ^ 0x5a,
+    ];
+    RAW_XOR.iter().map(|byte| byte ^ 0x5a).collect()
 }
 
 /// Validates helper command payload before dispatching over IPC.

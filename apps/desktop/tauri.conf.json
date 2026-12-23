@@ -4,10 +4,10 @@
   "version": "0.1.0",
   "identifier": "dev.dontkwo.vibeguard",
   "build": {
-    "frontendDist": "../web/dist",
-    "devUrl": "http://localhost:5173"
+    "frontendDist": "../web/dist"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "title": "VibeGuard",
@@ -18,7 +18,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; connect-src 'self' https://api.github.com https://raw.githubusercontent.com https://www.virustotal.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

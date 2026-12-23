@@ -105,6 +105,7 @@ button,
   justify-content: center;
   gap: var(--sp-2);
   font-weight: 500;
+  text-decoration: none;
 }
 
 button:hover:not(:disabled),

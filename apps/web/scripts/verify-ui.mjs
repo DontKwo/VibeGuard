@@ -288,6 +288,11 @@ async function runWithCdp(chromePath, outDir, hashes) {
     const desktopDark = await cdp.call("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(path.join(outDir, "01_desktop_main.png"), Buffer.from(desktopDark.data, "base64"));
 
+    await clickId("virustotal.check_btn");
+    await clickId("virustotal.report_link");
+    await clickId("vt.save_key_btn");
+    await typeId("vt.api_key_input", "demo-vt-key");
+
     await cdp.evalJs(`(() => {
       const btn = document.querySelector('[data-testid="scan.folder_btn"]');
       const finput = document.querySelector('[data-testid="scan.folder_input"]');
@@ -370,10 +375,17 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await cdp.call("Page.addScriptToEvaluateOnNewDocument", {
       source: `window.__TAURI_INTERNALS__ = {
         invoke: async (cmd) => {
+          if (cmd === "scan_bytes_ipc") return { target_name: "note.txt", verdict: "no_threats_found", reasons: ["No threats"], detected_type: "plain_text", sha256: "0".repeat(64), blake3: "0".repeat(64), size_bytes: 5, entropy: 2.1, findings: [], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: null, build_files_detected: [] };
           if (cmd === "get_capabilities_ipc") return { features: [{ feature: "Network", level: "full", reason: "WFP" }] };
           if (cmd === "list_processes_ipc") return { processes: [{ pid: 999, ppid: 4, name: "demo", exe_path: null, publisher: null, is_elevated: false, is_critical: false }], groups: [{ group_id: "g1", label: "demo", match_basis: "folder", name_hint_only: false, pids: [999] }] };
           if (cmd === "get_admin_snapshot_ipc") return { elevated: [], startup: [], remediation_note: "ok" };
           if (cmd === "get_sandbox_info_ipc") return { strength: "app_container_restricted", presets: [] };
+          if (cmd === "list_installed_apps_ipc") return [{ name: "ToolRunner", executable_path: "tools/tool-runner.exe", source: "ProgramFiles" }];
+          if (cmd === "list_sandbox_apps_ipc") return [{ id: "app-1", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "build_repo", allow_network: true, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, memory_limit_mb: 512, time_limit_secs: 300, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: false, enabled: true }];
+          if (cmd === "save_sandbox_app_ipc") return { rule: { id: "app-1", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "build_repo", allow_network: true, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, memory_limit_mb: 512, time_limit_secs: 300, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: false, enabled: true }, status_note: "Wrapper created" };
+          if (cmd === "get_vt_api_key_ipc") return null;
+          if (cmd === "pick_executable_ipc") return "tools/tool-runner.exe";
+          if (cmd === "check_virustotal_ipc") return { sha256: "0".repeat(64), report_url: "https://www.virustotal.com/gui/file/" + "0".repeat(64), upload_url: "https://www.virustotal.com/gui/", status: "not_found", malicious_count: 0, suspicious_count: 0, undetected_count: 0, harmless_count: 0, flagged_vendors: [], meaningful_name: null, summary: "Not found", instructions: "ok" };
           if (cmd === "get_extras_snapshot_ipc") return { downloads_dir: "Downloads", downloads_file_count: 1, quarantine: [] };
           return 1;
         }
@@ -381,7 +393,21 @@ async function runWithCdp(chromePath, outDir, hashes) {
     });
     await cdp.call("Page.reload");
     await new Promise((resolve) => setTimeout(resolve, 700));
+    await cdp.evalJs(`(() => {
+      const input = document.querySelector('[data-testid="scan.file_input"]');
+      const f = new File(["hello"], "note.txt", { type: "text/plain" });
+      const dt = new DataTransfer();
+      dt.items.add(f);
+      input.files = dt.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    })()`);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await clickId("virustotal.check_btn");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await clickId("virustotal.upload_btn");
     await clickId("nav.network");
+    await clickId("net.browse_btn");
     await clickId("net.apply_block");
     await typeId("net.app_input", "sample_app.exe");
     await typeId("net.medium_select", "wifi");
@@ -396,11 +422,21 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await clickId("proc.stop_btn");
     await clickId("confirm.proceed");
     await clickId("nav.sandbox");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await clickId("sandbox.browse_btn");
+    await typeId("sandbox.installed_select", "tools/tool-runner.exe");
+    await typeId("sandbox.app_name", "ToolRunner");
     await clickId("sandbox.launch_btn");
     await typeId("sandbox.exe_input", "sample_tool.exe");
     await typeId("sandbox.preset_select", "build_repo");
     await clickId("numeric.input");
     await clickId("sandbox.allow_net");
+    await clickId("sandbox.allow_child");
+    await clickId("sandbox.create_shortcut");
+    await clickId("sandbox.try_ifeo");
+    await clickId("sandbox.save_rule_btn");
+    await clickId("sandbox.rule_launch");
+    await clickId("sandbox.rule_remove");
     await clickId("sandbox.launch_btn");
     await clickId("nav.extras");
     await clickId("extras.undo_all");

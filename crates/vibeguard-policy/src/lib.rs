@@ -41,6 +41,26 @@ pub struct TimedRuleRecord {
     pub note: String,
 }
 
+/// Persisted per-application always-sandbox rule and wrapper configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxAppRule {
+    pub id: String,
+    pub app_name: String,
+    pub executable_path: String,
+    pub preset: String,
+    pub allow_network: bool,
+    pub allow_camera_mic: bool,
+    pub allow_clipboard: bool,
+    pub allow_child_processes: bool,
+    pub memory_limit_mb: u64,
+    pub time_limit_secs: Option<u64>,
+    pub shared_folder: Option<String>,
+    pub wrapper_path: Option<String>,
+    pub desktop_shortcut_path: Option<String>,
+    pub ifeo_intercept_enabled: bool,
+    pub enabled: bool,
+}
+
 /// Quarantine vault record tracking original path and SHA-256 hash.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuarantineRecord {
@@ -101,6 +121,23 @@ impl PolicyStore {
              CREATE TABLE IF NOT EXISTS settings (
                key TEXT PRIMARY KEY,
                value TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS sandbox_apps (
+               id TEXT PRIMARY KEY,
+               app_name TEXT NOT NULL,
+               executable_path TEXT NOT NULL,
+               preset TEXT NOT NULL,
+               allow_network INTEGER NOT NULL,
+               allow_camera_mic INTEGER NOT NULL,
+               allow_clipboard INTEGER NOT NULL,
+               allow_child_processes INTEGER NOT NULL,
+               memory_limit_mb INTEGER NOT NULL,
+               time_limit_secs INTEGER,
+               shared_folder TEXT,
+               wrapper_path TEXT,
+               desktop_shortcut_path TEXT,
+               ifeo_intercept_enabled INTEGER NOT NULL,
+               enabled INTEGER NOT NULL
              );",
         )
         .map_err(|err| err.to_string())?;
@@ -239,6 +276,145 @@ impl PolicyStore {
         conn.execute("DELETE FROM quarantine WHERE id = ?1", params![id])
             .map_err(|err| err.to_string())?;
         Ok(())
+    }
+
+    /// Reads an arbitrary setting value from SQLite.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|err| err.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT value FROM settings WHERE key = ?1")
+            .map_err(|err| err.to_string())?;
+        let mut rows = stmt.query(params![key]).map_err(|err| err.to_string())?;
+        if let Some(row) = rows.next().map_err(|err| err.to_string())? {
+            let setting_value: String = row.get(0).map_err(|err| err.to_string())?;
+            return Ok(Some(setting_value));
+        }
+        Ok(None)
+    }
+
+    /// Persists an arbitrary setting value in SQLite.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|err| err.to_string())?;
+        if value.trim().is_empty() {
+            conn.execute("DELETE FROM settings WHERE key = ?1", params![key])
+                .map_err(|err| err.to_string())?;
+        } else {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                params![key, value.trim()],
+            )
+            .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Saves or updates an always-sandbox app rule and its wrapper metadata.
+    pub fn upsert_sandbox_app(&self, rule: &SandboxAppRule) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|err| err.to_string())?;
+        conn.execute(
+            "INSERT INTO sandbox_apps (
+               id, app_name, executable_path, preset, allow_network, allow_camera_mic,
+               allow_clipboard, allow_child_processes, memory_limit_mb, time_limit_secs,
+               shared_folder, wrapper_path, desktop_shortcut_path, ifeo_intercept_enabled, enabled
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ON CONFLICT(id) DO UPDATE SET
+               app_name=excluded.app_name,
+               executable_path=excluded.executable_path,
+               preset=excluded.preset,
+               allow_network=excluded.allow_network,
+               allow_camera_mic=excluded.allow_camera_mic,
+               allow_clipboard=excluded.allow_clipboard,
+               allow_child_processes=excluded.allow_child_processes,
+               memory_limit_mb=excluded.memory_limit_mb,
+               time_limit_secs=excluded.time_limit_secs,
+               shared_folder=excluded.shared_folder,
+               wrapper_path=excluded.wrapper_path,
+               desktop_shortcut_path=excluded.desktop_shortcut_path,
+               ifeo_intercept_enabled=excluded.ifeo_intercept_enabled,
+               enabled=excluded.enabled",
+            params![
+                rule.id,
+                rule.app_name,
+                rule.executable_path,
+                rule.preset,
+                i32::from(rule.allow_network),
+                i32::from(rule.allow_camera_mic),
+                i32::from(rule.allow_clipboard),
+                i32::from(rule.allow_child_processes),
+                rule.memory_limit_mb as i64,
+                rule.time_limit_secs.map(|v| v as i64),
+                rule.shared_folder,
+                rule.wrapper_path,
+                rule.desktop_shortcut_path,
+                i32::from(rule.ifeo_intercept_enabled),
+                i32::from(rule.enabled),
+            ],
+        )
+        .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    /// Lists all configured always-sandbox app rules.
+    pub fn list_sandbox_apps(&self) -> Result<Vec<SandboxAppRule>, String> {
+        let conn = self.conn.lock().map_err(|err| err.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, app_name, executable_path, preset, allow_network, allow_camera_mic,
+                        allow_clipboard, allow_child_processes, memory_limit_mb, time_limit_secs,
+                        shared_folder, wrapper_path, desktop_shortcut_path, ifeo_intercept_enabled, enabled
+                 FROM sandbox_apps ORDER BY app_name ASC",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(SandboxAppRule {
+                    id: row.get(0)?,
+                    app_name: row.get(1)?,
+                    executable_path: row.get(2)?,
+                    preset: row.get(3)?,
+                    allow_network: row.get::<_, i32>(4)? != 0,
+                    allow_camera_mic: row.get::<_, i32>(5)? != 0,
+                    allow_clipboard: row.get::<_, i32>(6)? != 0,
+                    allow_child_processes: row.get::<_, i32>(7)? != 0,
+                    memory_limit_mb: row.get::<_, i64>(8)?.max(64) as u64,
+                    time_limit_secs: row.get::<_, Option<i64>>(9)?.map(|limit_val| limit_val.max(1) as u64),
+                    shared_folder: row.get(10)?,
+                    wrapper_path: row.get(11)?,
+                    desktop_shortcut_path: row.get(12)?,
+                    ifeo_intercept_enabled: row.get::<_, i32>(13)? != 0,
+                    enabled: row.get::<_, i32>(14)? != 0,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|err| err.to_string())?);
+        }
+        Ok(out)
+    }
+
+    /// Removes a configured always-sandbox app rule.
+    pub fn remove_sandbox_app(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|err| err.to_string())?;
+        conn.execute("DELETE FROM sandbox_apps WHERE id = ?1", params![id])
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    /// Lists active rule IDs matching `kind` for OS rule rollback.
+    pub fn list_active_rule_ids(&self, kind: &str) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().map_err(|err| err.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id FROM rules WHERE active = 1 AND kind = ?1")
+            .map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map(params![kind], |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|err| err.to_string())?);
+        }
+        Ok(out)
     }
 }
 

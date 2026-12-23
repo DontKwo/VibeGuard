@@ -92,6 +92,7 @@ impl Scanner {
         let detected_type = magic::detect_content_kind(name, data);
         let entropy = parsers::shannon_entropy(data);
 
+        check_eicar_spec(name, data, &mut findings);
         if let Err(err) = self.yara.scan_slice(name, data, &mut findings) {
             truncated_reason = Some(format!("Rule scan error: {err}"));
         }
@@ -204,7 +205,10 @@ impl Scanner {
             }
 
             repo::inspect_repo_entry(entry, &mut findings, &mut build_files_detected);
-            if let Err(err) = self.yara.scan_slice(&entry.path, &entry.data, &mut findings) {
+            check_eicar_spec(&entry.path, &entry.data, &mut findings);
+            if !repo::is_non_executable_doc(&entry.path)
+                && let Err(err) = self.yara.scan_slice(&entry.path, &entry.data, &mut findings)
+            {
                 truncated_reason = Some(format!("Rule scan error on {}: {err}", entry.path));
             }
         }
@@ -318,4 +322,34 @@ fn compute_verdict(
         reasons.push("No matching malicious signatures or suspicious heuristics found in checked bytes.".to_string());
     }
     (Verdict::NoThreatsFound, reasons)
+}
+
+/// Checks the official EICAR Anti-Virus Test File SHA-256 specification (<= 128 bytes with optional trailing whitespace).
+pub(crate) fn check_eicar_spec(path: &str, data: &[u8], findings: &mut Vec<Finding>) {
+    const EICAR_SHA256: &str = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
+    if data.len() > 128 || data.len() < 68 {
+        return;
+    }
+    let mut trimmed = data;
+    while let Some(&last) = trimmed.last() {
+        if matches!(last, b' ' | b'\t' | b'\r' | b'\n' | 0x1a) {
+            trimmed = &trimmed[..trimmed.len() - 1];
+        } else {
+            break;
+        }
+    }
+    if trimmed.len() != 68 {
+        return;
+    }
+    let digest = hex::encode(Sha256::digest(trimmed));
+    if digest == EICAR_SHA256 {
+        findings.push(Finding {
+            id: "EICAR_STANDARD_TEST_FILE".to_string(),
+            severity: Severity::Malicious,
+            category: "signature".to_string(),
+            title: "Standard EICAR antivirus test file".to_string(),
+            detail: format!("Matched EICAR SHA-256 test specification in {path}."),
+            path: path.to_string(),
+        });
+    }
 }

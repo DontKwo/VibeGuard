@@ -13,10 +13,12 @@ const SUSPICIOUS_WIN_IMPORTS: &[&str] = &[
     "VirtualAllocEx",
     "WriteProcessMemory",
     "CreateRemoteThread",
-    "NtSuspendProcess",
+    "NtUnmapViewOfSection",
+    "QueueUserAPC",
     "SetWindowsHookEx",
-    "IsDebuggerPresent",
 ];
+
+const PACKER_SECTION_MARKERS: &[&str] = &["UPX", "ASPACK", "MPRESS", "ENIGMA", "PETITE"];
 
 const SUSPICIOUS_UNIX_IMPORTS: &[&str] = &["ptrace", "dlopen", "mprotect", "execve"];
 
@@ -79,6 +81,8 @@ pub fn inspect_native_binary(
     let mut suspicious_imports: Vec<String> = Vec::new();
     let mut has_embedded_signature = false;
     let mut packed_hint: Option<String> = None;
+    let mut executable_section_high_entropy = false;
+    let mut parsed_sections_checked = false;
     let mut format = format!("{kind:?}");
     let mut architecture = "unknown".to_string();
 
@@ -98,10 +102,23 @@ pub fn inspect_native_binary(
                 }
             }
             for section in &pe.sections {
-                if let Ok(sec_name) = section.name()
-                    && sec_name.to_ascii_uppercase().contains("UPX")
-                {
-                    packed_hint = Some(format!("Packed section {sec_name}"));
+                if let Ok(sec_name) = section.name() {
+                    let upper = sec_name.to_ascii_uppercase();
+                    if PACKER_SECTION_MARKERS.iter().any(|m| upper.contains(m)) {
+                        packed_hint = Some(format!("Packed section {sec_name}"));
+                    }
+                }
+                const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+                if section.characteristics & IMAGE_SCN_MEM_EXECUTE != 0 {
+                    parsed_sections_checked = true;
+                    let start = section.pointer_to_raw_data as usize;
+                    let size = section.size_of_raw_data as usize;
+                    if start < data.len() && size > 0 {
+                        let end = start.saturating_add(size).min(data.len());
+                        if shannon_entropy(&data[start..end]) > 7.55 {
+                            executable_section_high_entropy = true;
+                        }
+                    }
                 }
             }
         }
@@ -113,6 +130,20 @@ pub fn inspect_native_binary(
                     && SUSPICIOUS_UNIX_IMPORTS.contains(&sym_name)
                 {
                     suspicious_imports.push(sym_name.to_string());
+                }
+            }
+            for sh in &elf.section_headers {
+                const SHF_EXECINSTR: u64 = 0x4;
+                if sh.sh_flags & SHF_EXECINSTR != 0 {
+                    parsed_sections_checked = true;
+                    let start = sh.sh_offset as usize;
+                    let size = sh.sh_size as usize;
+                    if start < data.len() && size > 0 {
+                        let end = start.saturating_add(size).min(data.len());
+                        if shannon_entropy(&data[start..end]) > 7.55 {
+                            executable_section_high_entropy = true;
+                        }
+                    }
                 }
             }
         }
@@ -147,14 +178,25 @@ pub fn inspect_native_binary(
         }
     }
 
-    if entropy > 7.35 {
-        packed_hint.get_or_insert_with(|| format!("High byte entropy ({entropy:.2}/8.0)"));
+    if packed_hint.is_some() || executable_section_high_entropy || (!parsed_sections_checked && entropy > 7.6) {
+        packed_hint.get_or_insert_with(|| format!("High executable entropy ({entropy:.2}/8.0)"));
         findings.push(Finding {
             id: "BIN_HIGH_ENTROPY".to_string(),
             severity: Severity::Medium,
             category: "packing".to_string(),
-            title: "High entropy suggests packing or encryption".to_string(),
-            detail: format!("Shannon entropy is {entropy:.2} bits per byte."),
+            title: "Executable code section suggests packing or encryption".to_string(),
+            detail: format!("Whole-file entropy is {entropy:.2}/8.0 with packed/high-entropy executable code."),
+            path: path.to_string(),
+        });
+    } else if entropy > 7.35 {
+        findings.push(Finding {
+            id: "BIN_COMPRESSED_ASSETS".to_string(),
+            severity: Severity::Info,
+            category: "packing".to_string(),
+            title: "Embedded compressed assets detected".to_string(),
+            detail: format!(
+                "Whole-file entropy is {entropy:.2}/8.0 while executable code sections appear normal (common in bundled desktop apps)."
+            ),
             path: path.to_string(),
         });
     }

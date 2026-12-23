@@ -62,8 +62,34 @@ export const UI_STRINGS = {
     sandboxPresetLabel: "Sandbox preset",
     sandboxAllowNetLabel: "Allow network inside sandbox",
     sandboxLaunchBtn: "Launch sandboxed",
+    sandboxSelectTitle: "Always-Sandboxed Apps & Wrappers",
+    sandboxBrowseBtn: "Browse computer...",
+    sandboxInstalledLabel: "Or pick an installed app",
+    sandboxAppNameLabel: "Display name",
+    sandboxAllowChildLabel: "Allow child processes",
+    sandboxShortcutLabel: "Create Desktop wrapper shortcut",
+    sandboxIfeoLabel: "Intercept raw EXE launches (Windows IFEO, admin optional)",
+    sandboxSaveRuleBtn: "Save always-sandbox wrapper",
+    sandboxLaunchRuleBtn: "Run via wrapper",
+    sandboxRemoveRuleBtn: "Remove rule",
+    sandboxAlwaysEmpty: "No always-sandboxed apps configured yet. Select an app above to create a VibeGuard wrapper.",
     confirmTitle: "Confirm system control action",
     confirmProceed: "Confirm action",
+  },
+  virustotal: {
+    heading: "VirusTotal Secondary Review (Hash Lookup)",
+    openReportBtn: "Open VirusTotal report",
+    openSearchBtn: "Search URL on VirusTotal",
+    checkHashBtn: "Check hash on VirusTotal",
+    checkingLabel: "Checking SHA-256 on VirusTotal...",
+    keyLabel: "Optional VirusTotal API v3 key (saved locally, hash-only queries)",
+    keyPlaceholder: "Paste optional VT API key",
+    saveKeyBtn: "Save key",
+    uploadBtn: "Open VirusTotal upload page",
+    fileInstructions:
+      "VibeGuard never auto-uploads files. Open the direct SHA-256 report link to check existing vendor scans, or query VirusTotal directly by SHA-256 with a free API key.",
+    repoInstructions:
+      "Repository trees are scanned locally across files; open VirusTotal URL search to check domain reputation independently.",
   },
 } as const;
 
@@ -71,7 +97,7 @@ export const NATIVE_DOWNLOAD_LINKS = [
   {
     platform: "Windows",
     testId: "downloads.windows",
-    label: "Windows Installer",
+    label: "Windows App (.exe)",
     href: "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Windows.exe",
   },
   {

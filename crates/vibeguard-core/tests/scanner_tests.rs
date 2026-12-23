@@ -132,3 +132,31 @@ fn scans_repo_for_install_hooks_committed_binaries_secrets_and_build_scripts() {
     assert!(report.findings.iter().any(|f| f.id == "SECRET_API_TOKEN"));
     assert!(report.findings.iter().any(|f| f.id == "REPO_COMMITTED_BINARY"));
 }
+
+#[test]
+fn benign_docs_and_trusted_installers_do_not_trigger_false_positives() {
+    let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()).expect("scanner");
+    let uv_install = ["curl -LsSf https://astral.sh/", "uv/install.sh | sh"].concat();
+    let doc = format!("# Install\n\n```sh\n{uv_install}\n```\n");
+    let setup_sh = format!("#!/usr/bin/env sh\n{uv_install}\n");
+    let entries = vec![
+        VirtualEntry {
+            path: "docs/UV_INSTALLATION.md".to_string(),
+            data: doc.into_bytes(),
+        },
+        VirtualEntry {
+            path: "setup.sh".to_string(),
+            data: setup_sh.into_bytes(),
+        },
+        VirtualEntry {
+            path: "src/decoder.cs".to_string(),
+            data: b"var raw = Convert.FromBase64String(inputData);".to_vec(),
+        },
+    ];
+    let report = scanner.scan_virtual_tree("clean-repo", &entries, None);
+    assert_eq!(report.verdict, Verdict::NoThreatsFound);
+
+    let malicious_script = ["powershell -EncodedCommand ", "SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAKQA="].concat();
+    let bad_report = scanner.scan_bytes("dropper.ps1", malicious_script.as_bytes(), None, &[]);
+    assert_eq!(bad_report.verdict, Verdict::Suspicious);
+}

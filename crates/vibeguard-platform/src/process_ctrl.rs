@@ -5,7 +5,9 @@ use std::process::Command;
 use serde::Serialize;
 
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+#[cfg(target_os = "windows")]
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE, TerminateProcess,
@@ -129,6 +131,29 @@ pub fn mutate_process_group(action: &str, pids: &[u32]) -> Result<usize, String>
 }
 
 #[cfg(target_os = "windows")]
+fn call_nt_suspend_or_resume(handle: HANDLE, suspend: bool) -> Result<(), String> {
+    type NtProcFn = unsafe extern "system" fn(HANDLE) -> i32;
+    let proc_name = if suspend {
+        windows::core::s!("NtSuspendProcess")
+    } else {
+        windows::core::s!("NtResumeProcess")
+    };
+    // SAFETY: ntdll.dll is always loaded in every Win32 process; resolves NtSuspendProcess/NtResumeProcess cleanly.
+    unsafe {
+        let ntdll = GetModuleHandleW(windows::core::w!("ntdll.dll"))
+            .map_err(|err| format!("GetModuleHandleW(ntdll.dll) failed: {err}"))?;
+        let proc_addr = GetProcAddress(ntdll, proc_name)
+            .ok_or_else(|| "Unable to resolve NtSuspendProcess/NtResumeProcess entrypoint".to_string())?;
+        let func: NtProcFn = std::mem::transmute(proc_addr);
+        let nt_status = func(handle);
+        if nt_status < 0 {
+            return Err(format!("NTSTATUS error 0x{:08X}", nt_status as u32));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
 fn mutate_windows(action: &str, pids: &[u32]) -> Result<usize, String> {
     let mut count = 0usize;
     for &pid in pids {
@@ -143,11 +168,14 @@ fn mutate_windows(action: &str, pids: &[u32]) -> Result<usize, String> {
             }
             count += 1;
         } else if action == "freeze" || action == "resume" {
-            // SAFETY: Uses Windows Process Suspension handle and ntdll suspend/resume entrypoints when present.
+            let suspend = action == "freeze";
+            // SAFETY: Opens PROCESS_SUSPEND_RESUME, invokes NtSuspendProcess/NtResumeProcess, then closes handle.
             unsafe {
                 let handle = OpenProcess(PROCESS_SUSPEND_RESUME, false, pid)
                     .map_err(|err| format!("OpenProcess({pid}) failed: {err}"))?;
+                let res = call_nt_suspend_or_resume(handle, suspend);
                 let _ = CloseHandle(handle);
+                res?;
             }
             count += 1;
         } else {

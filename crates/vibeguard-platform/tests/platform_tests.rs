@@ -1,10 +1,17 @@
 use vibeguard_platform::admin_ctrl::running_elevation_remediation;
 use vibeguard_platform::process_ctrl::{build_process_tree, preview_group_action};
-use vibeguard_platform::sandbox::SandboxPolicy;
+use vibeguard_platform::sandbox::{
+    SandboxPolicy, create_sandbox_wrapper_and_shortcut, discover_installed_apps,
+    remove_sandbox_rule_artifacts,
+};
+use vibeguard_platform::virustotal::{
+    direct_virustotal_urls, lookup_virustotal_hash, parse_virustotal_v3_response,
+};
 use vibeguard_platform::{
     HelperCommand, ProcessEntry, SandboxPreset, detect_capabilities, group_processes,
     is_critical_process, list_processes, validate_helper_command,
 };
+use vibeguard_policy::SandboxAppRule;
 
 #[test]
 fn protects_critical_processes_and_validates_commands() {
@@ -79,4 +86,63 @@ fn reports_honest_capabilities_and_sandbox_presets() {
     assert!(!strict.allow_network);
     assert!(!strict.allow_admin);
     assert!(running_elevation_remediation(999).contains("Freeze, Terminate, or Restart unelevated"));
+}
+
+#[test]
+fn builds_virustotal_links_and_parses_v3_reports() {
+    let hash = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
+    let (report_url, _) = direct_virustotal_urls(hash);
+    assert_eq!(report_url, format!("https://www.virustotal.com/gui/file/{hash}"));
+
+    let no_key = lookup_virustotal_hash(hash, None);
+    assert_eq!(no_key.status, "needs_api_key");
+    assert_eq!(no_key.report_url, report_url);
+
+    let sample_json = r#"{
+      "data": {
+        "attributes": {
+          "meaningful_name": "demo.exe",
+          "last_analysis_stats": {
+            "malicious": 1,
+            "suspicious": 0,
+            "undetected": 68,
+            "harmless": 0
+          },
+          "last_analysis_results": {
+            "ClamAV": {"category": "malicious", "result": "Eicar-Test-Signature"},
+            "OtherAV": {"category": "undetected", "result": null}
+          }
+        }
+      }
+    }"#;
+    let parsed = parse_virustotal_v3_response(hash, &report_url, "", "inst", sample_json);
+    assert_eq!(parsed.status, "ok");
+    assert_eq!(parsed.malicious_count, 1);
+    assert_eq!(parsed.undetected_count, 68);
+    assert_eq!(parsed.flagged_vendors, vec!["ClamAV: Eicar-Test-Signature"]);
+
+    let _apps = discover_installed_apps();
+
+    let mut rule = SandboxAppRule {
+        id: format!("test-wrap-{}", std::process::id()),
+        app_name: "DummyApp".to_string(),
+        executable_path: "dummy.exe".to_string(),
+        preset: "strict_offline".to_string(),
+        allow_network: false,
+        allow_camera_mic: false,
+        allow_clipboard: false,
+        allow_child_processes: false,
+        memory_limit_mb: 512,
+        time_limit_secs: Some(60),
+        shared_folder: None,
+        wrapper_path: None,
+        desktop_shortcut_path: None,
+        ifeo_intercept_enabled: false,
+        enabled: true,
+    };
+    create_sandbox_wrapper_and_shortcut(&mut rule, false).expect("create wrapper");
+    let wrapper = rule.wrapper_path.clone().expect("wrapper path set");
+    assert!(std::path::Path::new(&wrapper).is_file());
+    remove_sandbox_rule_artifacts(&rule);
+    assert!(!std::path::Path::new(&wrapper).exists());
 }

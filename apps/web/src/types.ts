@@ -125,3 +125,63 @@ export interface ExtrasSnapshot {
   downloads_file_count: number;
   quarantine: QuarantineRecord[];
 }
+
+export interface VirusTotalReview {
+  sha256: string;
+  report_url: string;
+  upload_url: string;
+  status: string;
+  malicious_count: number;
+  suspicious_count: number;
+  undetected_count: number;
+  harmless_count: number;
+  flagged_vendors: string[];
+  meaningful_name: string | null;
+  summary: string;
+  instructions: string;
+}
+
+export interface InstalledAppCandidate {
+  name: string;
+  executable_path: string;
+  source: string;
+}
+
+export interface SandboxAppRule {
+  id: string;
+  app_name: string;
+  executable_path: string;
+  preset: string;
+  allow_network: boolean;
+  allow_camera_mic: boolean;
+  allow_clipboard: boolean;
+  allow_child_processes: boolean;
+  memory_limit_mb: number;
+  time_limit_secs: number | null;
+  shared_folder: string | null;
+  wrapper_path: string | null;
+  desktop_shortcut_path: string | null;
+  ifeo_intercept_enabled: boolean;
+  enabled: boolean;
+}
+
+export interface SaveSandboxAppInput {
+  id: string;
+  app_name: string;
+  executable_path: string;
+  preset: string;
+  allow_network: boolean;
+  allow_camera_mic: boolean;
+  allow_clipboard: boolean;
+  allow_child_processes: boolean;
+  memory_limit_mb: number;
+  time_limit_secs: number | null;
+  shared_folder: string | null;
+  create_desktop_shortcut: boolean;
+  try_ifeo_intercept: boolean;
+}
+
+export interface SavedSandboxAppResult {
+  rule: SandboxAppRule;
+  status_note: string;
+}

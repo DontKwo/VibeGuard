@@ -1,21 +1,39 @@
+use std::collections::BTreeSet;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::Duration;
 
 use serde::Serialize;
+use vibeguard_policy::{NetworkMedium, PolicyStore, SandboxAppRule, default_state_dir};
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::CloseHandle;
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Diagnostics::Debug::DebugActiveProcessStop;
 #[cfg(target_os = "windows")]
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
+};
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_ALL_ACCESS};
+#[cfg(target_os = "windows")]
+use windows::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
 
 use crate::SandboxPreset;
+use crate::network::{apply_network_block, clear_network_block};
 
 /// Honest strength classification reported before any sandboxed launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -24,6 +42,14 @@ pub enum IsolationStrength {
     StrongKernelIsolation,
     AppContainerRestricted,
     SeatbeltDeprecated,
+}
+
+/// Discovered installed application candidate on the local machine.
+#[derive(Debug, Clone, Serialize)]
+pub struct InstalledAppCandidate {
+    pub name: String,
+    pub executable_path: String,
+    pub source: String,
 }
 
 /// Sandbox policy parameters configurable per launch or preset.
@@ -79,6 +105,26 @@ impl SandboxPolicy {
             },
         }
     }
+
+    /// Converts a persisted `SandboxAppRule` into a live `SandboxPolicy`.
+    pub fn from_app_rule(rule: &SandboxAppRule) -> Self {
+        let preset = match rule.preset.as_str() {
+            "build_repo" => SandboxPreset::BuildRepo,
+            "browser_document" => SandboxPreset::BrowserDocument,
+            _ => SandboxPreset::StrictOffline,
+        };
+        Self {
+            preset,
+            allow_network: rule.allow_network,
+            allow_camera_mic: rule.allow_camera_mic,
+            allow_clipboard: rule.allow_clipboard,
+            allow_child_processes: rule.allow_child_processes,
+            allow_admin: false,
+            memory_limit_mb: rule.memory_limit_mb.max(64),
+            time_limit_secs: rule.time_limit_secs,
+            shared_folder: rule.shared_folder.clone(),
+        }
+    }
 }
 
 /// Reports the honest isolation strength available on the current host.
@@ -107,6 +153,91 @@ pub fn launch_sandboxed(
     args: &[String],
     policy: &SandboxPolicy,
 ) -> Result<u32, String> {
+    let mut child = spawn_sandboxed_child(executable, args, policy, false)?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
+}
+
+/// Executes an always-sandboxed rule wrapper synchronously, optionally cleaning temporary network blocks.
+pub fn run_sandbox_rule_blocking(
+    rule: &SandboxAppRule,
+    invoked_exe: Option<&str>,
+    args: &[String],
+    from_ifeo: bool,
+) -> Result<i32, String> {
+    let target_exe = invoked_exe.unwrap_or(&rule.executable_path);
+    if !rule.enabled || (from_ifeo && !paths_match(target_exe, &rule.executable_path)) {
+        #[cfg(target_os = "windows")]
+        {
+            return launch_bypass_ifeo_blocking(target_exe, args);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let status = Command::new(target_exe)
+                .args(args)
+                .status()
+                .map_err(|err| err.to_string())?;
+            return Ok(status.code().unwrap_or(1));
+        }
+    }
+
+    let policy = SandboxPolicy::from_app_rule(rule);
+    let temp_net_rule = format!("sandbox_{}", rule.id);
+    let net_applied = if !policy.allow_network {
+        apply_network_block(&temp_net_rule, target_exe, NetworkMedium::All).is_ok()
+    } else {
+        false
+    };
+
+    let mut child = spawn_sandboxed_child(target_exe, args, &policy, from_ifeo)?;
+    let status = child.wait().map_err(|err| err.to_string());
+    if net_applied {
+        let _ = clear_network_block(&temp_net_rule);
+    }
+    let exit_code = status?.code().unwrap_or(1);
+    Ok(exit_code)
+}
+
+/// Launches a configured always-sandboxed rule asynchronously and tears down temporary firewall rules on exit.
+pub fn launch_app_rule_detached(rule: &SandboxAppRule) -> Result<u32, String> {
+    let policy = SandboxPolicy::from_app_rule(rule);
+    let temp_net_rule = format!("sandbox_{}", rule.id);
+    let net_applied = if !policy.allow_network {
+        apply_network_block(&temp_net_rule, &rule.executable_path, NetworkMedium::All).is_ok()
+    } else {
+        false
+    };
+
+    let mut child = spawn_sandboxed_child(&rule.executable_path, &[], &policy, rule.ifeo_intercept_enabled)
+        .inspect_err(|_| {
+            if net_applied {
+                let _ = clear_network_block(&temp_net_rule);
+            }
+        })?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+        if net_applied {
+            let _ = clear_network_block(&temp_net_rule);
+        }
+    });
+    Ok(pid)
+}
+
+fn paths_match(left: &str, right: &str) -> bool {
+    let norm = |s: &str| s.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase();
+    norm(left) == norm(right)
+}
+
+fn spawn_sandboxed_child(
+    executable: &str,
+    args: &[String],
+    policy: &SandboxPolicy,
+    from_ifeo: bool,
+) -> Result<Child, String> {
     if executable.trim().is_empty() || executable.contains('\0') {
         return Err("Invalid executable path.".to_string());
     }
@@ -116,6 +247,7 @@ pub fn launch_sandboxed(
 
     #[cfg(target_os = "linux")]
     {
+        let _ = from_ifeo;
         let bwrap_ok = Command::new("bwrap")
             .arg("--version")
             .output()
@@ -137,11 +269,12 @@ pub fn launch_sandboxed(
         }
         cmd.arg(executable).args(args);
         let child = cmd.spawn().map_err(|err| format!("Sandbox spawn failed: {err}"))?;
-        return Ok(child.id());
+        return Ok(child);
     }
 
     #[cfg(target_os = "macos")]
     {
+        let _ = from_ifeo;
         let net_rule = if policy.allow_network {
             "(allow network*)"
         } else {
@@ -153,18 +286,32 @@ pub fn launch_sandboxed(
         let child = cmd
             .spawn()
             .map_err(|err| format!("sandbox-exec failed; refusing unsandboxed launch: {err}"))?;
-        return Ok(child.id());
+        return Ok(child);
     }
 
     #[cfg(target_os = "windows")]
     {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DEBUG_ONLY_THIS_PROCESS: u32 = 0x0000_0002;
         let mut cmd = Command::new(executable);
         cmd.args(args);
-        cmd.creation_flags(0x0800_0000);
+        let flags = if from_ifeo {
+            CREATE_NO_WINDOW | DEBUG_ONLY_THIS_PROCESS
+        } else {
+            CREATE_NO_WINDOW
+        };
+        cmd.creation_flags(flags);
         let child = cmd
             .spawn()
             .map_err(|err| format!("Sandboxed child launch failed: {err}"))?;
         let pid = child.id();
+
+        if from_ifeo {
+            // SAFETY: Detaches IFEO debugger flag immediately after CreateProcessW bypasses IFEO recursion.
+            unsafe {
+                let _ = DebugActiveProcessStop(pid);
+            }
+        }
 
         // SAFETY: Assigns spawned child to a restricted Windows Job Object immediately.
         unsafe {
@@ -188,13 +335,497 @@ pub fn launch_sandboxed(
                 let _ = AssignProcessToJobObject(job, proc_handle);
                 let _ = CloseHandle(proc_handle);
             }
+
+            let job_raw = job.0 as usize;
+            let limit_secs = policy.time_limit_secs;
+            std::thread::spawn(move || {
+                if let Some(secs) = limit_secs {
+                    std::thread::sleep(Duration::from_secs(secs));
+                    let handle = windows::Win32::Foundation::HANDLE(job_raw as *mut std::ffi::c_void);
+                    let _ = TerminateJobObject(handle, 1);
+                    let _ = CloseHandle(handle);
+                }
+            });
         }
-        return Ok(pid);
+        return Ok(child);
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
-        let _ = args;
+        let _ = (args, from_ifeo);
         Err("Sandboxed launch is unavailable on this platform.".to_string())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn launch_bypass_ifeo_blocking(executable: &str, args: &[String]) -> Result<i32, String> {
+    const DEBUG_ONLY_THIS_PROCESS: u32 = 0x0000_0002;
+    let mut cmd = Command::new(executable);
+    cmd.args(args);
+    cmd.creation_flags(DEBUG_ONLY_THIS_PROCESS);
+    let mut child = cmd.spawn().map_err(|err| err.to_string())?;
+    let pid = child.id();
+    // SAFETY: Detaches debugger immediately so target executes unattached.
+    unsafe {
+        let _ = DebugActiveProcessStop(pid);
+    }
+    let status = child.wait().map_err(|err| err.to_string())?;
+    Ok(status.code().unwrap_or(0))
+}
+
+/// Resolves the helper binary that executes wrapper commands cleanly (`vibeguardctl` or current exe).
+pub fn resolve_wrapper_host_binary() -> PathBuf {
+    if let Ok(curr) = std::env::current_exe() {
+        let sibling = if cfg!(target_os = "windows") {
+            curr.with_file_name("vibeguardctl.exe")
+        } else {
+            curr.with_file_name("vibeguardctl")
+        };
+        if sibling.is_file() {
+            return sibling;
+        }
+        return curr;
+    }
+    PathBuf::from("vibeguardctl")
+}
+
+/// Generates a dedicated wrapper launcher script (and optional Desktop shortcut) for an always-sandboxed app.
+pub fn create_sandbox_wrapper_and_shortcut(
+    rule: &mut SandboxAppRule,
+    create_desktop_shortcut: bool,
+) -> Result<(), String> {
+    let wrappers_dir = default_state_dir().join("wrappers");
+    std::fs::create_dir_all(&wrappers_dir).map_err(|err| err.to_string())?;
+
+    let host_bin = resolve_wrapper_host_binary();
+    let slug: String = rule
+        .id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+
+    #[cfg(target_os = "windows")]
+    {
+        let wrapper_path = wrappers_dir.join(format!("{slug}.cmd"));
+        let script = format!(
+            "@echo off\r\n\"{}\" --sandbox-run --rule-id \"{}\" -- %*\r\n",
+            host_bin.display(),
+            rule.id
+        );
+        std::fs::write(&wrapper_path, script).map_err(|err| err.to_string())?;
+        rule.wrapper_path = Some(wrapper_path.to_string_lossy().into_owned());
+
+        if create_desktop_shortcut
+            && let Some(profile) = std::env::var_os("USERPROFILE")
+        {
+            let desktop_dir = PathBuf::from(profile).join("Desktop");
+            if desktop_dir.is_dir() {
+                let safe_label: String = rule
+                    .app_name
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' })
+                    .collect();
+                let link_path = desktop_dir.join(format!("{safe_label} (Sandboxed).lnk"));
+                let ps_script = format!(
+                    "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{}'); $s.TargetPath = '{}'; $s.Arguments = '--sandbox-run --rule-id {} --'; $s.IconLocation = '{},0'; $s.Description = 'Always launched inside VibeGuard sandbox'; $s.Save()",
+                    link_path.display().to_string().replace('\'', "''"),
+                    host_bin.display().to_string().replace('\'', "''"),
+                    rule.id.replace('\'', "''"),
+                    rule.executable_path.replace('\'', "''"),
+                );
+                let mut cmd = Command::new("powershell");
+                cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script]);
+                cmd.creation_flags(0x0800_0000);
+                if cmd.output().is_ok_and(|o| o.status.success()) {
+                    rule.desktop_shortcut_path = Some(link_path.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = create_desktop_shortcut;
+        let wrapper_path = wrappers_dir.join(format!("{slug}.sh"));
+        let script = format!(
+            "#!/usr/bin/env sh\nexec \"{}\" --sandbox-run --rule-id \"{}\" -- \"$@\"\n",
+            host_bin.display(),
+            rule.id
+        );
+        std::fs::write(&wrapper_path, script).map_err(|err| err.to_string())?;
+        #[cfg(unix)]
+        {
+            let _ = std::fs::set_permissions(&wrapper_path, std::fs::Permissions::from_mode(0o755));
+        }
+        rule.wrapper_path = Some(wrapper_path.to_string_lossy().into_owned());
+    }
+
+    Ok(())
+}
+
+/// Enables or clears Windows IFEO Debugger interception for `executable_path`.
+pub fn set_windows_ifeo_debugger(
+    executable_path: &str,
+    rule_id: &str,
+    enable: bool,
+) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let Some(basename) = Path::new(executable_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+        else {
+            return Err("Could not extract executable filename for IFEO rule.".to_string());
+        };
+        let subkey = format!(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{basename}"
+        );
+        let wide_subkey: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+        let val_name: Vec<u16> = "Debugger".encode_utf16().chain(std::iter::once(0)).collect();
+
+        if enable {
+            let host_bin = resolve_wrapper_host_binary();
+            let cmdline = format!(
+                "\"{}\" --sandbox-ifeo --rule-id {} --",
+                host_bin.display(),
+                rule_id
+            );
+            let wide_val: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
+            let byte_slice = unsafe {
+                std::slice::from_raw_parts(wide_val.as_ptr() as *const u8, wide_val.len() * 2)
+            };
+            // SAFETY: Writes IFEO Debugger value under HKLM if running elevated.
+            unsafe {
+                let mut hkey = HKEY::default();
+                let res = RegCreateKeyExW(
+                    HKEY_LOCAL_MACHINE,
+                    windows::core::PCWSTR(wide_subkey.as_ptr()),
+                    None,
+                    None,
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_SET_VALUE | KEY_WOW64_64KEY,
+                    None,
+                    &mut hkey,
+                    None,
+                );
+                if res.is_err() {
+                    return Err(format!(
+                        "IFEO raw-EXE interception requires Administrator permission ({:?}). Use the VibeGuard Sandbox Wrapper shortcut or run VibeGuard as Administrator once.",
+                        res
+                    ));
+                }
+                let set_res = RegSetValueExW(
+                    hkey,
+                    windows::core::PCWSTR(val_name.as_ptr()),
+                    None,
+                    REG_SZ,
+                    Some(byte_slice),
+                );
+                let _ = RegCloseKey(hkey);
+                if set_res.is_err() {
+                    return Err(format!("Failed writing IFEO Debugger key: {:?}", set_res));
+                }
+            }
+            Ok(format!("Enabled system-wide IFEO sandbox interception for {basename}."))
+        } else {
+            // SAFETY: Removes IFEO Debugger value cleanly.
+            unsafe {
+                let mut hkey = HKEY::default();
+                if RegOpenKeyExW(
+                    HKEY_LOCAL_MACHINE,
+                    windows::core::PCWSTR(wide_subkey.as_ptr()),
+                    None,
+                    KEY_SET_VALUE | KEY_WOW64_64KEY,
+                    &mut hkey,
+                )
+                .is_ok()
+                {
+                    let _ = RegDeleteValueW(hkey, windows::core::PCWSTR(val_name.as_ptr()));
+                    let _ = RegCloseKey(hkey);
+                }
+            }
+            Ok(format!("Cleared IFEO interception for {basename}."))
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (executable_path, rule_id, enable);
+        Err("IFEO Debugger interception is Windows-only; use wrapper scripts on Unix.".to_string())
+    }
+}
+
+/// Cleans up wrapper scripts, desktop shortcuts, and IFEO hooks associated with a rule.
+pub fn remove_sandbox_rule_artifacts(rule: &SandboxAppRule) {
+    if rule.ifeo_intercept_enabled {
+        let _ = set_windows_ifeo_debugger(&rule.executable_path, &rule.id, false);
+    }
+    if let Some(wrapper) = &rule.wrapper_path {
+        let _ = std::fs::remove_file(wrapper);
+    }
+    if let Some(shortcut) = &rule.desktop_shortcut_path {
+        let _ = std::fs::remove_file(shortcut);
+    }
+}
+
+/// Opens a native OS file picker dialog returning the selected executable path.
+pub fn pick_executable_file() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut buffer = [0u16; 1024];
+        let filter: Vec<u16> = "Executables (*.exe;*.cmd;*.bat;*.msi)\0*.exe;*.cmd;*.bat;*.msi\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let title: Vec<u16> = "Select application to run inside VibeGuard sandbox\0"
+            .encode_utf16()
+            .collect();
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
+            lpstrFile: windows::core::PWSTR(buffer.as_mut_ptr()),
+            nMaxFile: buffer.len() as u32,
+            lpstrTitle: windows::core::PCWSTR(title.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        // SAFETY: Stack-allocated buffers outlive GetOpenFileNameW call cleanly.
+        unsafe {
+            if GetOpenFileNameW(&mut ofn).as_bool() {
+                let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+                if len > 0 {
+                    return Some(String::from_utf16_lossy(&buffer[..len]));
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for (bin, args) in [
+            ("zenity", vec!["--file-selection", "--title=Select application"]),
+            ("kdialog", vec!["--getopenfilename", "."]),
+        ] {
+            if let Ok(out) = Command::new(bin).args(&args).output()
+                && out.status.success()
+            {
+                let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !picked.is_empty() {
+                    return Some(picked);
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("osascript")
+            .args(["-e", "POSIX path of (choose file with prompt \"Select application to sandbox\")"])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !picked.is_empty() {
+                return Some(picked);
+            }
+        }
+        None
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+/// Discovers installed desktop applications so users can select apps cleanly in one click.
+pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut scan_roots = Vec::new();
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
+            if let Some(dir) = std::env::var_os(env_key) {
+                scan_roots.push((PathBuf::from(dir), env_key.to_string()));
+            }
+        }
+        for (root, source) in scan_roots {
+            let Ok(entries) = std::fs::read_dir(&root) else {
+                continue;
+            };
+            for folder in entries.flatten().take(60) {
+                let path = folder.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let Ok(sub) = std::fs::read_dir(&path) else {
+                    continue;
+                };
+                for item in sub.flatten().take(40) {
+                    let exe = item.path();
+                    if exe.is_file()
+                        && exe
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                    {
+                        let exe_str = exe.to_string_lossy().into_owned();
+                        let lower_name = exe_str.to_ascii_lowercase();
+                        if lower_name.contains("unins") || lower_name.contains("setup") {
+                            continue;
+                        }
+                        if seen.insert(lower_name) {
+                            let name = exe
+                                .file_stem()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "App".to_string());
+                            out.push(InstalledAppCandidate {
+                                name,
+                                executable_path: exe_str,
+                                source: source.clone(),
+                            });
+                        }
+                    }
+                    if out.len() >= 80 {
+                        break;
+                    }
+                }
+                if out.len() >= 80 {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut dirs = vec![PathBuf::from("/usr/share/applications")];
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join(".local/share/applications"));
+        }
+        for dir in dirs {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten().take(80) {
+                let path = entry.path();
+                if path.extension().is_some_and(|e| e == "desktop")
+                    && let Ok(text) = std::fs::read_to_string(&path)
+                {
+                    let mut app_name = None;
+                    let mut exec_bin = None;
+                    for line in text.lines() {
+                        if let Some(rest) = line.strip_prefix("Name=")
+                            && app_name.is_none()
+                        {
+                            app_name = Some(rest.trim().to_string());
+                        } else if let Some(rest) = line.strip_prefix("Exec=")
+                            && exec_bin.is_none()
+                        {
+                            let cmd = rest.split_whitespace().next().unwrap_or("").trim();
+                            if !cmd.is_empty() {
+                                exec_bin = Some(cmd.to_string());
+                            }
+                        }
+                    }
+                    if let (Some(name), Some(executable_path)) = (app_name, exec_bin)
+                        && seen.insert(executable_path.clone())
+                    {
+                        out.push(InstalledAppCandidate {
+                            name,
+                            executable_path,
+                            source: "desktop_entry".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(entries) = std::fs::read_dir("/Applications") {
+            for entry in entries.flatten().take(80) {
+                let path = entry.path();
+                if path.extension().is_some_and(|e| e == "app") {
+                    let name = path
+                        .file_stem()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "App".to_string());
+                    let macos_dir = path.join("Contents/MacOS");
+                    if let Ok(bins) = std::fs::read_dir(macos_dir)
+                        && let Some(first) = bins.flatten().next()
+                    {
+                        let exe = first.path().to_string_lossy().into_owned();
+                        if seen.insert(exe.clone()) {
+                            out.push(InstalledAppCandidate {
+                                name,
+                                executable_path: exe,
+                                source: "/Applications".to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    out
+}
+
+/// Dispatches `--sandbox-run` / `--sandbox-ifeo` wrapper and IFEO invocations cleanly.
+pub fn try_dispatch_sandbox_cli(args: &[String]) -> Option<i32> {
+    let is_ifeo = args.iter().any(|a| a == "--sandbox-ifeo");
+    let is_run = args.iter().any(|a| a == "--sandbox-run");
+    if !is_ifeo && !is_run {
+        return None;
+    }
+
+    let rule_id = args
+        .windows(2)
+        .find(|pair| pair[0] == "--rule-id")
+        .map(|pair| pair[1].as_str())
+        .unwrap_or("");
+    let rest: Vec<String> = args
+        .iter()
+        .position(|a| a == "--")
+        .map(|idx| args[idx + 1..].to_vec())
+        .unwrap_or_default();
+
+    let (invoked_exe, passthrough_args): (Option<&str>, Vec<String>) = if is_ifeo {
+        let exe = rest.first().map(String::as_str);
+        let tail = rest.get(1..).map(|s| s.to_vec()).unwrap_or_default();
+        (exe, tail)
+    } else {
+        (None, rest)
+    };
+
+    let db_path = default_state_dir().join("vibeguard.db");
+    let Ok(store) = PolicyStore::open(&db_path) else {
+        return Some(2);
+    };
+    let Ok(rules) = store.list_sandbox_apps() else {
+        return Some(3);
+    };
+    let Some(rule) = rules.into_iter().find(|r| r.id == rule_id) else {
+        if let Some(exe) = invoked_exe {
+            #[cfg(target_os = "windows")]
+            {
+                return Some(launch_bypass_ifeo_blocking(exe, &passthrough_args).unwrap_or(1));
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = exe;
+                return Some(4);
+            }
+        }
+        return Some(4);
+    };
+
+    match run_sandbox_rule_blocking(&rule, invoked_exe, &passthrough_args, is_ifeo) {
+        Ok(code) => Some(code),
+        Err(_) => Some(5),
     }
 }

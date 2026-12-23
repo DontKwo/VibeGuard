@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseGitHubRepoUrl } from "./lib/githubFetch";
 import { formatReportMarkdown } from "./lib/reportExport";
+import { buildVirusTotalFileUrl, buildVirusTotalSearchUrl } from "./lib/virustotal";
 import { UI_STRINGS } from "./strings";
 import type { ScanReport } from "./types";
 
@@ -55,5 +56,13 @@ describe("VibeGuard browser helpers", () => {
     const md = formatReportMarkdown(report);
     expect(md).toContain("# VibeGuard Scan Report: sample.apk");
     expect(md).toContain("Suspicious");
+    expect(md).toContain("https://www.virustotal.com/gui/file/abc");
+  });
+
+  it("generates direct VirusTotal file and search links", () => {
+    expect(buildVirusTotalFileUrl("ABCD")).toBe("https://www.virustotal.com/gui/file/abcd");
+    expect(buildVirusTotalSearchUrl("https://github.com/DontKwo/VibeGuard")).toBe(
+      "https://www.virustotal.com/gui/search/https%3A%2F%2Fgithub.com%2FDontKwo%2FVibeGuard",
+    );
   });
 });

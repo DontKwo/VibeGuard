@@ -12,14 +12,21 @@ use vibeguard_platform::process_ctrl::{
     preview_group_action,
 };
 use vibeguard_platform::sandbox::{
-    IsolationStrength, SandboxPolicy, current_isolation_strength, launch_sandboxed,
+    InstalledAppCandidate, IsolationStrength, SandboxPolicy, create_sandbox_wrapper_and_shortcut,
+    current_isolation_strength, discover_installed_apps, launch_app_rule_detached, launch_sandboxed,
+    pick_executable_file, remove_sandbox_rule_artifacts, set_windows_ifeo_debugger,
+    try_dispatch_sandbox_cli,
 };
+use vibeguard_platform::virustotal::{VirusTotalReview, lookup_virustotal_hash};
 use vibeguard_platform::watchers::{capture_directory_snapshot, default_downloads_dir};
 use vibeguard_platform::{
     PlatformCapabilities, ProcessEntry, ProcessGroup, SandboxPreset, StartupEntry,
-    detect_capabilities, group_processes, list_processes, read_download_origin,
+    build_runtime_eicar, detect_capabilities, group_processes, list_processes, read_download_origin,
 };
-use vibeguard_policy::{NetworkMedium, PolicyStore, QuarantineRecord, default_state_dir};
+use vibeguard_policy::{
+    NetworkMedium, PolicyStore, QuarantineRecord, SandboxAppRule, TimedRuleRecord,
+    default_state_dir,
+};
 
 #[derive(Serialize)]
 struct ProcessSnapshot {
@@ -104,23 +111,200 @@ fn mutate_group_ipc(action: String, pids: Vec<u32>) -> Result<usize, String> {
     mutate_process_group(&action, &pids)
 }
 
+#[derive(Serialize)]
+struct SavedSandboxAppResult {
+    rule: SandboxAppRule,
+    status_note: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SaveSandboxAppInput {
+    id: String,
+    app_name: String,
+    executable_path: String,
+    preset: String,
+    allow_network: bool,
+    allow_camera_mic: bool,
+    allow_clipboard: bool,
+    allow_child_processes: bool,
+    memory_limit_mb: u64,
+    time_limit_secs: Option<u64>,
+    shared_folder: Option<String>,
+    create_desktop_shortcut: bool,
+    try_ifeo_intercept: bool,
+}
+
 #[tauri::command]
 fn apply_network_block_ipc(
     rule_id: String,
     app_path: String,
     medium: NetworkMedium,
 ) -> Result<String, String> {
-    apply_network_block(&rule_id, &app_path, medium)
+    let msg = apply_network_block(&rule_id, &app_path, medium)?;
+    let db_path = default_state_dir().join("vibeguard.db");
+    let store = PolicyStore::open(&db_path)?;
+    store.upsert_rule(&TimedRuleRecord {
+        id: rule_id,
+        kind: "network".to_string(),
+        target: app_path,
+        action: "block".to_string(),
+        medium,
+        expires_at_unix: None,
+        active: true,
+        note: msg.clone(),
+    })?;
+    Ok(msg)
 }
 
 #[tauri::command]
 fn clear_network_block_ipc(rule_id: String) -> Result<String, String> {
-    clear_network_block(&rule_id)
+    let msg = clear_network_block(&rule_id)?;
+    let db_path = default_state_dir().join("vibeguard.db");
+    if let Ok(store) = PolicyStore::open(&db_path) {
+        let _ = store.upsert_rule(&TimedRuleRecord {
+            id: rule_id,
+            kind: "network".to_string(),
+            target: String::new(),
+            action: "block".to_string(),
+            medium: NetworkMedium::All,
+            expires_at_unix: None,
+            active: false,
+            note: msg.clone(),
+        });
+    }
+    Ok(msg)
 }
 
 #[tauri::command]
 fn set_panic_lockdown_ipc(enable: bool) -> Result<String, String> {
     set_panic_lockdown(enable)
+}
+
+#[tauri::command]
+fn check_virustotal_ipc(sha256: String, api_key: Option<String>) -> VirusTotalReview {
+    let db_path = default_state_dir().join("vibeguard.db");
+    let resolved_key = api_key
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .or_else(|| {
+            PolicyStore::open(&db_path)
+                .ok()
+                .and_then(|s| s.get_setting("vt_api_key").ok().flatten())
+        });
+    lookup_virustotal_hash(&sha256, resolved_key.as_deref())
+}
+
+#[tauri::command]
+fn get_vt_api_key_ipc() -> Result<Option<String>, String> {
+    let db_path = default_state_dir().join("vibeguard.db");
+    let store = PolicyStore::open(&db_path)?;
+    store.get_setting("vt_api_key")
+}
+
+#[tauri::command]
+fn save_vt_api_key_ipc(api_key: String) -> Result<(), String> {
+    let db_path = default_state_dir().join("vibeguard.db");
+    let store = PolicyStore::open(&db_path)?;
+    store.set_setting("vt_api_key", &api_key)
+}
+
+#[tauri::command]
+fn pick_executable_ipc() -> Option<String> {
+    pick_executable_file()
+}
+
+#[tauri::command]
+fn list_installed_apps_ipc() -> Vec<InstalledAppCandidate> {
+    discover_installed_apps()
+}
+
+#[tauri::command]
+fn list_sandbox_apps_ipc() -> Result<Vec<SandboxAppRule>, String> {
+    let db_path = default_state_dir().join("vibeguard.db");
+    let store = PolicyStore::open(&db_path)?;
+    store.list_sandbox_apps()
+}
+
+#[tauri::command]
+fn save_sandbox_app_ipc(input: SaveSandboxAppInput) -> Result<SavedSandboxAppResult, String> {
+    if input.executable_path.trim().is_empty() {
+        return Err("Select an application executable first.".to_string());
+    }
+    let db_path = default_state_dir().join("vibeguard.db");
+    let store = PolicyStore::open(&db_path)?;
+
+    let mut rule = SandboxAppRule {
+        id: input.id,
+        app_name: if input.app_name.trim().is_empty() {
+            std::path::Path::new(&input.executable_path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "App".to_string())
+        } else {
+            input.app_name.trim().to_string()
+        },
+        executable_path: input.executable_path.trim().to_string(),
+        preset: input.preset,
+        allow_network: input.allow_network,
+        allow_camera_mic: input.allow_camera_mic,
+        allow_clipboard: input.allow_clipboard,
+        allow_child_processes: input.allow_child_processes,
+        memory_limit_mb: input.memory_limit_mb.max(64),
+        time_limit_secs: input.time_limit_secs,
+        shared_folder: input.shared_folder,
+        wrapper_path: None,
+        desktop_shortcut_path: None,
+        ifeo_intercept_enabled: false,
+        enabled: true,
+    };
+
+    create_sandbox_wrapper_and_shortcut(&mut rule, input.create_desktop_shortcut)?;
+    let mut notes = vec![format!(
+        "Wrapper created at {}",
+        rule.wrapper_path.as_deref().unwrap_or("local state")
+    )];
+
+    if input.try_ifeo_intercept {
+        match set_windows_ifeo_debugger(&rule.executable_path, &rule.id, true) {
+            Ok(msg) => {
+                rule.ifeo_intercept_enabled = true;
+                notes.push(msg);
+            }
+            Err(err) => {
+                notes.push(err);
+            }
+        }
+    }
+
+    store.upsert_sandbox_app(&rule)?;
+    Ok(SavedSandboxAppResult {
+        rule,
+        status_note: notes.join(" "),
+    })
+}
+
+#[tauri::command]
+fn remove_sandbox_app_ipc(id: String) -> Result<(), String> {
+    let db_path = default_state_dir().join("vibeguard.db");
+    let store = PolicyStore::open(&db_path)?;
+    if let Ok(rules) = store.list_sandbox_apps()
+        && let Some(rule) = rules.into_iter().find(|r| r.id == id)
+    {
+        remove_sandbox_rule_artifacts(&rule);
+    }
+    store.remove_sandbox_app(&id)
+}
+
+#[tauri::command]
+fn launch_sandbox_app_ipc(id: String) -> Result<u32, String> {
+    let db_path = default_state_dir().join("vibeguard.db");
+    let store = PolicyStore::open(&db_path)?;
+    let rule = store
+        .list_sandbox_apps()?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Always-sandbox rule not found.".to_string())?;
+    launch_app_rule_detached(&rule)
 }
 
 #[tauri::command]
@@ -182,6 +366,17 @@ fn get_extras_snapshot_ipc() -> Result<ExtrasSnapshot, String> {
 fn undo_all_ipc() -> Result<usize, String> {
     let db_path = default_state_dir().join("vibeguard.db");
     let store = PolicyStore::open(&db_path)?;
+    if let Ok(net_ids) = store.list_active_rule_ids("network") {
+        for id in net_ids {
+            let _ = clear_network_block(&id);
+        }
+    }
+    if let Ok(apps) = store.list_sandbox_apps() {
+        for app in apps {
+            remove_sandbox_rule_artifacts(&app);
+            let _ = store.remove_sandbox_app(&app.id);
+        }
+    }
     let cleared = store.clear_all_rules()?;
     let _ = set_panic_lockdown(false);
     Ok(cleared)
@@ -191,11 +386,7 @@ fn run_desktop_self_test() -> ExitCode {
     let Ok(scanner) = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()) else {
         return ExitCode::from(2);
     };
-    let eicar = [
-        b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR".as_slice(),
-        b"-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*".as_slice(),
-    ]
-    .concat();
+    let eicar = build_runtime_eicar();
     let report = scanner.scan_bytes("eicar.com", &eicar, None, &[]);
     if report.verdict != Verdict::KnownMalicious {
         return ExitCode::from(3);
@@ -208,7 +399,11 @@ fn run_desktop_self_test() -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    if std::env::args().any(|arg| arg == "--self-test") {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = try_dispatch_sandbox_cli(&args) {
+        return ExitCode::from((code.clamp(0, 255)) as u8);
+    }
+    if args.iter().any(|arg| arg == "--self-test") {
         return run_desktop_self_test();
     }
     let builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![
@@ -225,7 +420,16 @@ fn main() -> ExitCode {
         get_sandbox_info_ipc,
         launch_sandboxed_ipc,
         get_extras_snapshot_ipc,
-        undo_all_ipc
+        undo_all_ipc,
+        check_virustotal_ipc,
+        get_vt_api_key_ipc,
+        save_vt_api_key_ipc,
+        pick_executable_ipc,
+        list_installed_apps_ipc,
+        list_sandbox_apps_ipc,
+        save_sandbox_app_ipc,
+        remove_sandbox_app_ipc,
+        launch_sandbox_app_ipc
     ]);
     if builder.run(tauri::generate_context!()).is_err() {
         return ExitCode::from(1);
