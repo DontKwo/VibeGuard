@@ -177,7 +177,7 @@ async function runWithPlaywright(chromium, outDir, hashes) {
   await recordClick(page, "scan.omnibar_submit");
   await page.getByTestId("scan.omnibar_input").fill("https://example.com");
   pushInteraction("scan.omnibar_input", "keyboard", "enabled", 5);
-  await recordClick(page, "more.toggle");
+  await recordClick(page, "scan.caps_toggle");
   await recordClick(page, "nav.network");
   await recordClick(page, "browser.open_downloads");
   await recordClick(page, "dialog.close");
@@ -331,8 +331,9 @@ async function runWithCdp(chromePath, outDir, hashes) {
     fs.writeFileSync(path.join(outDir, "01_desktop_main.png"), Buffer.from(desktopDark.data, "base64"));
 
     await clickId("virustotal.check_btn");
-    await clickId("vt.save_key_btn");
+    await clickId("more.toggle");
     await typeId("vt.api_key_input", "demo-vt-key");
+    await clickId("vt.save_key_btn");
 
     await cdp.evalJs(`(() => {
       const finput = document.querySelector('[data-testid="scan.folder_input"]');
@@ -354,7 +355,7 @@ async function runWithCdp(chromePath, outDir, hashes) {
       "report.toggle_details",
       "report.export_json",
       "report.export_md",
-      "more.toggle",
+      "scan.caps_toggle",
       "check.mode_programs",
       "programs.open_downloads",
       "dialog.close",

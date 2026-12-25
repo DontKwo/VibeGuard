@@ -239,7 +239,7 @@ export function ScannerWorkspace({
 
         <button
           type="button"
-          data-testid="more.toggle"
+          data-testid="scan.caps_toggle"
           aria-expanded={capsOpen}
           data-frequency="frequent"
           title={UI_STRINGS.tooltips.moreToggle}
