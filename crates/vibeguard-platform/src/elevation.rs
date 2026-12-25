@@ -244,7 +244,7 @@ pub fn unlock_admin_session() -> Result<(), String> {
             "--elevated-session".to_string(),
             boot_path.to_string_lossy().into_owned(),
         ];
-        if let Err(err) = launch_runas_windows_nowait(&exe, &args) {
+        if let Err(err) = launch_runas_windows_nowait(&exe, &args, false) {
             let _ = std::fs::remove_file(&boot_path);
             let _ = std::fs::remove_file(&ready_path);
             return Err(err);
