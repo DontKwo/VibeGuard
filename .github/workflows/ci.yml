@@ -326,6 +326,9 @@ jobs:
         with:
           path: web-dist
 
+      - name: Wait for artifact index propagation
+        run: sleep 5
+
       - name: Deploy Pages
         id: deployment
         uses: actions/deploy-pages@v4
