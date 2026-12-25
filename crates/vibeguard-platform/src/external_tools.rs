@@ -527,7 +527,7 @@ fn run_circl_hash_check(report: &mut ScanReport) {
     }
     let endpoint = format!("https://hashlookup.circl.lu/lookup/sha256/{clean_hash}");
     let agent: Agent = Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(3)))
         .http_status_as_error(false)
         .build()
         .into();

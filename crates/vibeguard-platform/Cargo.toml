@@ -8,7 +8,7 @@ description = "Cross-platform OS inspection, capability reporting, process/netwo
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-ureq = { version = "3.0", default-features = false, features = ["native-tls"] }
+ureq = { version = "3.0" }
 vibeguard-core = { path = "../vibeguard-core" }
 vibeguard-policy = { path = "../vibeguard-policy" }
 
