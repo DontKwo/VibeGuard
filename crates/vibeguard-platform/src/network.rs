@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 use vibeguard_policy::NetworkMedium;
 
 #[cfg(target_os = "windows")]
-use crate::elevation::{PrivilegedOp, execute_privileged_op};
-use crate::resolve::{expand_path_env, resolve_target_executable_string};
+use crate::elevation::{PrivilegedOp, execute_privileged_op, is_admin_session_active};
+#[cfg(target_os = "windows")]
+use crate::resolve::expand_path_env;
+use crate::resolve::resolve_target_executable_string;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -41,47 +43,13 @@ fn run_hidden_command(program: &str, args: &[&str]) -> Result<Output, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn is_elevation_error(err: &str) -> bool {
-    let lower = err.to_ascii_lowercase();
-    lower.contains("elevation")
-        || lower.contains("administrator")
-        || lower.contains("access is denied")
-        || lower.contains("permission denied")
-        || lower.contains("operation not permitted")
-}
-
-#[cfg(target_os = "windows")]
 fn run_netsh_with_elevation(args: Vec<String>) -> Result<String, String> {
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = run_hidden_command("netsh", &refs)?;
-    if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
-    }
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let combined = if stderr.is_empty() { stdout } else { stderr };
-    if is_elevation_error(&combined) {
-        return execute_privileged_op(&PrivilegedOp::NetshArgs { args });
-    }
-    Err(combined)
+    execute_privileged_op(&PrivilegedOp::NetshArgs { args })
 }
 
 #[cfg(target_os = "windows")]
 fn run_powershell_with_elevation(script: String) -> Result<String, String> {
-    let out = run_hidden_command(
-        "powershell",
-        &["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script],
-    )?;
-    if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
-    }
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let combined = if stderr.is_empty() { stdout } else { stderr };
-    if is_elevation_error(&combined) {
-        return execute_privileged_op(&PrivilegedOp::PowershellScript { script });
-    }
-    Err(combined)
+    execute_privileged_op(&PrivilegedOp::PowershellScript { script })
 }
 
 #[cfg(target_os = "windows")]
@@ -89,12 +57,9 @@ fn escape_ps_single_quoted(raw: &str) -> String {
     raw.replace('\0', "").replace('\'', "''")
 }
 
-fn normalize_path_cmp(raw: &str) -> String {
-    expand_path_env(raw)
-        .trim()
-        .trim_matches('"')
-        .replace('/', "\\")
-        .to_ascii_lowercase()
+#[cfg(target_os = "windows")]
+pub fn windows_firewall_session_ready() -> bool {
+    is_admin_session_active()
 }
 
 /// Lists OS-level per-application firewall rules across Windows Defender Firewall, nftables, or pfctl.
@@ -291,40 +256,49 @@ pub fn apply_network_block(
     }
 }
 
-/// Temporarily disables matching OS firewall block rules for `app_path` so it can access the network,
+/// Temporarily disables matching OS firewall block rules for `app_path` in one fast elevated operation,
 /// returning the list of disabled Windows Firewall rule names so they can be restored cleanly on expiry.
 pub fn apply_temporary_allow_for_app(app_path: &str) -> Result<Vec<String>, String> {
     let resolved_app = resolve_target_executable_string(app_path);
-    let target_norm = normalize_path_cmp(&resolved_app);
+    let target_norm = resolved_app
+        .trim()
+        .trim_matches('"')
+        .replace('/', "\\")
+        .to_ascii_lowercase();
     if target_norm.is_empty() {
         return Err("Select a valid program path first.".to_string());
     }
 
     #[cfg(target_os = "windows")]
     {
-        let rules = discover_system_firewall_rules();
-        let matching_blocks: Vec<String> = rules
-            .into_iter()
-            .filter(|r| {
-                r.enabled
-                    && r.action == "block"
-                    && r.program
-                        .as_deref()
-                        .is_some_and(|p| normalize_path_cmp(p) == target_norm)
-            })
-            .map(|r| r.rule_name)
-            .collect();
-
+        let escaped_target = escape_ps_single_quoted(&target_norm);
+        let script = format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+$target = '{escaped_target}'
+$filters = Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -and $_.Program -ne 'Any' }}
+$matchedIds = @{{}}
+foreach ($f in $filters) {{
+  $expanded = [Environment]::ExpandEnvironmentVariables([string]$f.Program).Trim('"').Replace('/', '\').ToLowerInvariant()
+  if ($expanded -eq $target) {{ $matchedIds[$f.InstanceID] = $true }}
+}}
+$disabled = @()
+if ($matchedIds.Count -gt 0) {{
+  foreach ($r in (Get-NetFirewallRule -Action Block -Enabled True -ErrorAction SilentlyContinue)) {{
+    if ($matchedIds.ContainsKey($r.InstanceID)) {{
+      Disable-NetFirewallRule -Name $r.Name -ErrorAction Stop
+      $disabled += [string]$r.Name
+    }}
+  }}
+}}
+if ($disabled.Count -eq 0) {{ '[]' }} elseif ($disabled.Count -eq 1) {{ '[' + ($disabled[0] | ConvertTo-Json -Compress) + ']' }} else {{ $disabled | ConvertTo-Json -Compress }}
+"#
+        );
+        let json_out = run_powershell_with_elevation(script)?;
+        let matching_blocks: Vec<String> = serde_json::from_str(json_out.trim()).unwrap_or_default();
         if matching_blocks.is_empty() {
-            return Err("No active Windows Firewall block rules matched this executable. Because Windows allows outbound traffic by default unless blocked, temporary allow applies to currently blocked apps.".to_string());
+            return Err("No active Windows Firewall block rules matched this executable. Because Windows allows internet access by default unless blocked, Temp Allow applies to programs that are currently blocked.".to_string());
         }
-
-        let mut statements = Vec::new();
-        for rule_name in &matching_blocks {
-            let esc = escape_ps_single_quoted(rule_name);
-            statements.push(format!("Disable-NetFirewallRule -Name '{esc}' -ErrorAction Stop"));
-        }
-        run_powershell_with_elevation(statements.join("; "))?;
         return Ok(matching_blocks);
     }
 
@@ -332,6 +306,156 @@ pub fn apply_temporary_allow_for_app(app_path: &str) -> Result<Vec<String>, Stri
     {
         let _ = target_norm;
         Err("Temporary allow bypass of existing firewall blocks is implemented on Windows Firewall.".to_string())
+    }
+}
+
+/// Applies outbound firewall block rules for many applications in a single elevated prompt.
+pub fn apply_network_block_batch(
+    entries: &[(String, String, NetworkMedium)],
+) -> Result<String, String> {
+    if entries.is_empty() {
+        return Ok("No programs selected.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut ops = Vec::with_capacity(entries.len());
+        for (rule_id, app_path, medium) in entries {
+            let resolved_app = resolve_target_executable_string(app_path);
+            let interface_type = match medium {
+                NetworkMedium::Wifi => "wireless",
+                NetworkMedium::Wired => "lan",
+                NetworkMedium::MobileData => "ras",
+                NetworkMedium::All => "any",
+            };
+            ops.push(PrivilegedOp::NetshArgs {
+                args: vec![
+                    "advfirewall".to_string(),
+                    "firewall".to_string(),
+                    "add".to_string(),
+                    "rule".to_string(),
+                    format!("name=VibeGuard_{rule_id}"),
+                    "dir=out".to_string(),
+                    "action=block".to_string(),
+                    format!("program={resolved_app}"),
+                    format!("interfacetype={interface_type}"),
+                    "enable=yes".to_string(),
+                ],
+            });
+        }
+        execute_privileged_op(&PrivilegedOp::Batch { ops })?;
+        return Ok(format!("Blocked network access for {} program(s).", entries.len()));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        for (rule_id, app_path, medium) in entries {
+            apply_network_block(rule_id, app_path, *medium)?;
+        }
+        Ok(format!("Blocked network access for {} program(s).", entries.len()))
+    }
+}
+
+/// Temporarily pauses Windows Firewall block rules matching any of `app_paths` in a single UAC call.
+pub fn apply_temporary_allow_batch(app_paths: &[String]) -> Result<Vec<(String, Vec<String>)>, String> {
+    if app_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let normalized: Vec<String> = app_paths
+            .iter()
+            .map(|p| {
+                resolve_target_executable_string(p)
+                    .trim()
+                    .trim_matches('"')
+                    .replace('/', "\\")
+                    .to_ascii_lowercase()
+            })
+            .filter(|p| !p.is_empty())
+            .collect();
+        let literals: Vec<String> = normalized
+            .iter()
+            .map(|p| format!("'{}'", escape_ps_single_quoted(p)))
+            .collect();
+        let script = format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+$targets = @({})
+$byProgram = @{{}}
+foreach ($t in $targets) {{ $byProgram[$t] = @() }}
+$filters = Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -and $_.Program -ne 'Any' }}
+$idToProg = @{{}}
+foreach ($f in $filters) {{
+  $exp = [Environment]::ExpandEnvironmentVariables([string]$f.Program).Trim('"').Replace('/', '\').ToLowerInvariant()
+  if ($byProgram.ContainsKey($exp)) {{ $idToProg[$f.InstanceID] = $exp }}
+}}
+if ($idToProg.Count -gt 0) {{
+  foreach ($r in (Get-NetFirewallRule -Action Block -Enabled True -ErrorAction SilentlyContinue)) {{
+    if ($idToProg.ContainsKey($r.InstanceID)) {{
+      Disable-NetFirewallRule -Name $r.Name -ErrorAction Stop
+      $prog = $idToProg[$r.InstanceID]
+      $byProgram[$prog] += [string]$r.Name
+    }}
+  }}
+}}
+$byProgram | ConvertTo-Json -Compress
+"#,
+            literals.join(", ")
+        );
+        let json_out = run_powershell_with_elevation(script)?;
+        let parsed: serde_json::Value = serde_json::from_str(json_out.trim()).unwrap_or_default();
+        let mut results = Vec::new();
+        for orig in app_paths {
+            let resolved = resolve_target_executable_string(orig);
+            let key = resolved
+                .trim()
+                .trim_matches('"')
+                .replace('/', "\\")
+                .to_ascii_lowercase();
+            let rules_vec: Vec<String> = parsed[&key]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !rules_vec.is_empty() {
+                results.push((resolved, rules_vec));
+            }
+        }
+        return Ok(results);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app_paths;
+        Err("Batch temporary allow is implemented on Windows Firewall.".to_string())
+    }
+}
+
+/// Toggles or removes multiple OS firewall rules inside one single elevated batch.
+pub fn batch_mutate_os_firewall_rules(rule_names: &[String], mode: &str) -> Result<String, String> {
+    if rule_names.is_empty() {
+        return Ok("No firewall rules selected.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut statements = Vec::new();
+        for name in rule_names {
+            let esc = escape_ps_single_quoted(name);
+            match mode {
+                "enable" => statements.push(format!("Enable-NetFirewallRule -Name '{esc}' -ErrorAction SilentlyContinue")),
+                "disable" => statements.push(format!("Disable-NetFirewallRule -Name '{esc}' -ErrorAction SilentlyContinue")),
+                "remove" => statements.push(format!("Remove-NetFirewallRule -Name '{esc}' -ErrorAction SilentlyContinue")),
+                _ => return Err(format!("Unsupported firewall rule batch mode: {mode}")),
+            }
+        }
+        run_powershell_with_elevation(statements.join("; "))?;
+        return Ok(format!("Updated {} firewall rule(s).", rule_names.len()));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (rule_names, mode);
+        Err("Batch OS firewall mutation is Windows-only.".to_string())
     }
 }
 

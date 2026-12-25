@@ -214,9 +214,14 @@ if ($rows.Count -eq 0) { '[]' } elseif ($rows.Count -eq 1) { '[' + ($rows[0] | C
             let text = String::from_utf8_lossy(&output.stdout);
             if let Ok(tasks) = serde_json::from_str::<Vec<RawTask>>(text.trim()) {
                 for task in tasks {
+                    // Only surface active/ready/running elevated tasks; skip disabled tasks that hold no active rights.
+                    if task.state.eq_ignore_ascii_case("disabled") {
+                        continue;
+                    }
+                    let friendly = clean_task_display_name(&task.name);
                     out.push(AdminHolderEntry {
                         id: format!("task-{}", task.full_name),
-                        name: task.name,
+                        name: friendly,
                         kind: "scheduled_task".to_string(),
                         executable_path: if task.exe.trim().is_empty() {
                             None
@@ -224,10 +229,10 @@ if ($rows.Count -eq 0) { '[]' } elseif ($rows.Count -eq 1) { '[' + ($rows[0] | C
                             Some(task.exe.clone())
                         },
                         pid: None,
-                        scope: format!("Elevated Scheduled Task ({})", task.state),
+                        scope: format!("Elevated Background Task ({})", task.state),
                         detail: task.full_name,
                         is_critical: false,
-                        can_revoke: !task.state.eq_ignore_ascii_case("disabled"),
+                        can_revoke: true,
                         can_temp_grant: true,
                         expires_at_unix: None,
                         active_override: None,
@@ -330,6 +335,42 @@ pub fn grant_admin_privilege(exe_path: &str, launch_now: bool) -> Result<String,
         ));
     }
     Ok(format!("Granted temporary Admin privilege flag for {exe_path}."))
+}
+
+/// Strips trailing Windows user SID suffixes (e.g. `.S-1-5-21-...`) into clean app-friendly names.
+fn clean_task_display_name(raw: &str) -> String {
+    if let Some(pos) = raw.find(".S-1-5-") {
+        raw[..pos].to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+/// Grants temporary administrator privileges for multiple executables inside one elevated batch call.
+pub fn grant_admin_privilege_batch(exe_paths: &[String]) -> Result<String, String> {
+    if exe_paths.is_empty() {
+        return Ok("No programs selected.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut ops = Vec::with_capacity(exe_paths.len());
+        for exe in exe_paths {
+            if !exe.trim().is_empty() && !exe.contains('\0') {
+                ops.push(PrivilegedOp::RegSetLayer {
+                    hive: "HKCU".to_string(),
+                    exe_path: exe.trim().to_string(),
+                    value: Some("~ RUNASADMIN".to_string()),
+                });
+            }
+        }
+        execute_privileged_op(&PrivilegedOp::Batch { ops })?;
+        return Ok(format!("Granted temporary Admin flag for {} program(s).", exe_paths.len()));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = exe_paths;
+        Err("Batch RUNASADMIN flags are Windows-only.".to_string())
+    }
 }
 
 /// Returns whether VibeGuard itself currently holds administrator privileges.

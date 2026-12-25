@@ -1,6 +1,11 @@
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock};
+#[cfg(target_os = "windows")]
+use std::time::Instant;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +19,8 @@ use windows::Win32::Security::{
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject,
+    GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::Shell::{
@@ -56,12 +62,41 @@ pub enum PrivilegedOp {
     KillPid {
         pid: u32,
     },
+    Batch {
+        ops: Vec<PrivilegedOp>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct PrivilegedOpResponse {
     ok: bool,
     output: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SessionBootstrap {
+    token: String,
+    parent_pid: u32,
+    ready_file: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SessionRequest {
+    token: String,
+    action: String,
+    op: Option<PrivilegedOp>,
+}
+
+#[derive(Debug, Clone)]
+struct ElevatedSessionHandle {
+    addr: SocketAddr,
+    token: String,
+}
+
+static SESSION_STATE: OnceLock<Mutex<Option<ElevatedSessionHandle>>> = OnceLock::new();
+
+fn session_mutex() -> &'static Mutex<Option<ElevatedSessionHandle>> {
+    SESSION_STATE.get_or_init(|| Mutex::new(None))
 }
 
 /// Opens an external HTTP or HTTPS URL using the operating system's native handler.
@@ -88,7 +123,10 @@ pub fn open_external_url(raw_url: &str) -> Result<(), String> {
             )
         };
         if (hinst.0 as usize) <= 32 {
-            return Err(format!("Windows failed opening URL in default browser (code {}).", hinst.0 as usize));
+            return Err(format!(
+                "Windows failed opening URL in default browser (code {}).",
+                hinst.0 as usize
+            ));
         }
         return Ok(());
     }
@@ -158,7 +196,99 @@ pub fn is_current_process_elevated() -> bool {
     }
 }
 
-/// Requests elevation for the interactive desktop app by spawning an elevated copy of the same binary.
+/// Returns true when either this process is elevated OR an authenticated single-prompt admin session is unlocked.
+pub fn is_admin_session_active() -> bool {
+    if is_current_process_elevated() {
+        return true;
+    }
+    let Ok(mut guard) = session_mutex().lock() else {
+        return false;
+    };
+    let Some(handle) = guard.clone() else {
+        return false;
+    };
+    if send_session_request(&handle, "ping", None).is_ok() {
+        true
+    } else {
+        *guard = None;
+        false
+    }
+}
+
+/// Prompts UAC once to start a persistent background admin session worker tied to this app's lifetime.
+pub fn unlock_admin_session() -> Result<(), String> {
+    if is_admin_session_active() {
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id();
+        let token = format!("{pid:x}-{nonce:x}-{:x}", nonce.wrapping_mul(6364136223846793005));
+        let boot_path = std::env::temp_dir().join(format!("vg-sess-boot-{pid}-{nonce}.json"));
+        let ready_path = std::env::temp_dir().join(format!("vg-sess-ready-{pid}-{nonce}.txt"));
+        let boot = SessionBootstrap {
+            token: token.clone(),
+            parent_pid: pid,
+            ready_file: ready_path.to_string_lossy().into_owned(),
+        };
+        std::fs::write(&boot_path, serde_json::to_vec(&boot).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let args = [
+            "--elevated-session".to_string(),
+            boot_path.to_string_lossy().into_owned(),
+        ];
+        if let Err(err) = launch_runas_windows_nowait(&exe, &args) {
+            let _ = std::fs::remove_file(&boot_path);
+            let _ = std::fs::remove_file(&ready_path);
+            return Err(err);
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if let Ok(port_text) = std::fs::read_to_string(&ready_path)
+                && let Ok(port) = port_text.trim().parse::<u16>()
+            {
+                let _ = std::fs::remove_file(&ready_path);
+                let _ = std::fs::remove_file(&boot_path);
+                let addr = SocketAddr::from(([127, 0, 0, 1], port));
+                let handle = ElevatedSessionHandle { addr, token };
+                if send_session_request(&handle, "ping", None).is_ok() {
+                    if let Ok(mut guard) = session_mutex().lock() {
+                        *guard = Some(handle);
+                    }
+                    return Ok(());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+
+        let _ = std::fs::remove_file(&boot_path);
+        let _ = std::fs::remove_file(&ready_path);
+        Err("Timed out waiting for elevated Admin session helper (UAC cancelled or blocked).".to_string())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Persistent Admin session helper is Windows-only; Unix prompts via pkexec when needed.".to_string())
+    }
+}
+
+/// Closes any active elevated background session worker cleanly.
+pub fn lock_admin_session() {
+    let handle = session_mutex().lock().ok().and_then(|mut g| g.take());
+    if let Some(h) = handle {
+        let _ = send_session_request(&h, "shutdown", None);
+    }
+}
+
+/// Requests elevation for the interactive desktop app by spawning an elevated copy cleanly.
 pub fn relaunch_self_elevated() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("Failed locating executable: {e}"))?;
     #[cfg(target_os = "windows")]
@@ -172,7 +302,7 @@ pub fn relaunch_self_elevated() -> Result<(), String> {
     }
 }
 
-/// Executes a schema-validated privileged operation, prompting UAC elevation automatically if needed.
+/// Executes a schema-validated privileged operation through the active Admin session or single UAC prompt.
 pub fn execute_privileged_op(op: &PrivilegedOp) -> Result<String, String> {
     if is_current_process_elevated() {
         return run_privileged_op_direct(op);
@@ -184,6 +314,23 @@ pub fn execute_privileged_op(op: &PrivilegedOp) -> Result<String, String> {
         && let Ok(msg) = run_privileged_op_direct(op)
     {
         return Ok(msg);
+    }
+
+    if let Some(handle) = session_mutex().lock().ok().and_then(|g| g.clone()) {
+        match send_session_request(&handle, "exec", Some(op.clone())) {
+            Ok(resp) => {
+                return if resp.ok {
+                    Ok(resp.output)
+                } else {
+                    Err(resp.output)
+                };
+            }
+            Err(_) => {
+                if let Ok(mut guard) = session_mutex().lock() {
+                    *guard = None;
+                }
+            }
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -263,8 +410,11 @@ pub fn execute_privileged_op(op: &PrivilegedOp) -> Result<String, String> {
     }
 }
 
-/// Handles `--privileged-op <req.json> <res.json>` inside elevated helper runs.
+/// Handles `--privileged-op` and `--elevated-session` inside elevated helper runs.
 pub fn try_dispatch_privileged_op(args: &[String]) -> Option<i32> {
+    if args.len() >= 2 && args[0] == "--elevated-session" {
+        return Some(run_elevated_session_server(Path::new(&args[1])));
+    }
     if args.len() < 3 || args[0] != "--privileged-op" {
         return None;
     }
@@ -282,6 +432,134 @@ pub fn try_dispatch_privileged_op(args: &[String]) -> Option<i32> {
         let _ = std::fs::write(res_path, encoded);
     }
     Some(if resp.ok { 0 } else { 1 })
+}
+
+fn send_session_request(
+    handle: &ElevatedSessionHandle,
+    action: &str,
+    op: Option<PrivilegedOp>,
+) -> Result<PrivilegedOpResponse, String> {
+    let mut stream =
+        TcpStream::connect_timeout(&handle.addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+    let req = SessionRequest {
+        token: handle.token.clone(),
+        action: action.to_string(),
+        op,
+    };
+    let line = serde_json::to_string(&req).map_err(|e| e.to_string())?;
+    stream
+        .write_all(format!("{line}\n").as_bytes())
+        .map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut resp_line = String::new();
+    reader.read_line(&mut resp_line).map_err(|e| e.to_string())?;
+    serde_json::from_str::<PrivilegedOpResponse>(resp_line.trim()).map_err(|e| e.to_string())
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: Opens limited read handle to parent process and checks exit code cleanly.
+        unsafe {
+            let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(h, &mut code).is_ok();
+            let _ = CloseHandle(h);
+            ok && code == STILL_ACTIVE
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+fn run_elevated_session_server(boot_path: &Path) -> i32 {
+    let Ok(raw) = std::fs::read(boot_path) else {
+        return 2;
+    };
+    let _ = std::fs::remove_file(boot_path);
+    let Ok(boot) = serde_json::from_slice::<SessionBootstrap>(&raw) else {
+        return 3;
+    };
+    let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+        return 4;
+    };
+    let Ok(local_addr) = listener.local_addr() else {
+        return 4;
+    };
+    if std::fs::write(&boot.ready_file, local_addr.port().to_string()).is_err() {
+        return 5;
+    }
+
+    let parent_pid = boot.parent_pid;
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(600));
+            if !is_pid_alive(parent_pid) {
+                std::process::exit(0);
+            }
+        }
+    });
+
+    for incoming in listener.incoming().flatten() {
+        let mut reader = BufReader::new(&incoming);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() {
+            continue;
+        }
+        let Ok(req) = serde_json::from_str::<SessionRequest>(line.trim()) else {
+            continue;
+        };
+        if req.token != boot.token {
+            let resp = PrivilegedOpResponse {
+                ok: false,
+                output: "Unauthorized".to_string(),
+            };
+            let _ = write_json_line(&incoming, &resp);
+            continue;
+        }
+        if req.action == "ping" {
+            let resp = PrivilegedOpResponse {
+                ok: true,
+                output: "pong".to_string(),
+            };
+            let _ = write_json_line(&incoming, &resp);
+            continue;
+        }
+        if req.action == "shutdown" {
+            let resp = PrivilegedOpResponse {
+                ok: true,
+                output: "closing".to_string(),
+            };
+            let _ = write_json_line(&incoming, &resp);
+            break;
+        }
+        let resp = match req.op {
+            Some(op) => match run_privileged_op_direct(&op) {
+                Ok(output) => PrivilegedOpResponse { ok: true, output },
+                Err(output) => PrivilegedOpResponse { ok: false, output },
+            },
+            None => PrivilegedOpResponse {
+                ok: false,
+                output: "Missing op payload".to_string(),
+            },
+        };
+        let _ = write_json_line(&incoming, &resp);
+    }
+    0
+}
+
+fn write_json_line(mut stream: &TcpStream, resp: &PrivilegedOpResponse) -> Result<(), String> {
+    let encoded = serde_json::to_string(resp).map_err(|e| e.to_string())?;
+    stream
+        .write_all(format!("{encoded}\n").as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 fn run_hidden(program: &str, args: &[&str]) -> Result<Output, String> {
@@ -414,6 +692,17 @@ fn run_privileged_op_direct(op: &PrivilegedOp) -> Result<String, String> {
                 Ok(format!("Terminated PID {pid}."))
             }
         }
+        PrivilegedOp::Batch { ops } => {
+            let mut outputs = Vec::new();
+            for item in ops {
+                match run_privileged_op_direct(item) {
+                    Ok(msg) if !msg.is_empty() => outputs.push(msg),
+                    Ok(_) => {}
+                    Err(err) => outputs.push(format!("Warning: {err}")),
+                }
+            }
+            Ok(outputs.join("\n"))
+        }
     }
 }
 
@@ -430,6 +719,41 @@ fn quote_win_args(args: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(target_os = "windows")]
+fn launch_runas_windows_nowait(exe: &Path, args: &[String], visible: bool) -> Result<(), String> {
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = exe
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let params_str = quote_win_args(args);
+    let params: Vec<u16> = params_str
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: 0,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: if params_str.is_empty() {
+            PCWSTR::null()
+        } else {
+            PCWSTR(params.as_ptr())
+        },
+        nShow: if visible { SW_SHOWNORMAL.0 } else { SW_HIDE.0 },
+        ..Default::default()
+    };
+    // SAFETY: SHELLEXECUTEINFOW pointers refer to null-terminated buffers valid for ShellExecuteExW.
+    unsafe {
+        if ShellExecuteExW(&mut info).is_err() {
+            return Err("Elevation cancelled by user or UAC failed.".to_string());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]

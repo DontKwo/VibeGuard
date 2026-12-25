@@ -1,7 +1,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::parsers::shannon_entropy;
-use crate::types::{ContentKind, EngineProfile, Finding, ScanReport, Severity, Verdict};
+use crate::types::{ContentKind, EngineProfile, Finding, ScanReport, Severity, ToolCheckResult, Verdict};
 
 const EXECUTABLE_URL_SUFFIXES: &[&str] = &[
     ".exe", ".msi", ".scr", ".bat", ".cmd", ".ps1", ".vbs", ".hta", ".apk", ".apks", ".xapk",
@@ -174,6 +174,22 @@ pub fn inspect_web_url(raw_url: &str, profile: EngineProfile) -> Result<ScanRepo
         ));
     }
 
+    let tool_checks = vec![ToolCheckResult {
+        id: "url_structure".to_string(),
+        label: "Website Link Structure Check".to_string(),
+        description: "Checks web addresses for disguised links, unencrypted connections, and direct executable downloads.".to_string(),
+        status: if has_high {
+            "warning".to_string()
+        } else {
+            "clean".to_string()
+        },
+        summary: if has_high {
+            format!("Flagged {} link warning(s) for review.", findings.len())
+        } else {
+            "Link format and HTTPS transport checked cleanly.".to_string()
+        },
+    }];
+
     Ok(ScanReport {
         target_name: url.clone(),
         verdict,
@@ -190,5 +206,6 @@ pub fn inspect_web_url(raw_url: &str, profile: EngineProfile) -> Result<ScanRepo
         engine_profile: profile,
         origin_hint: Some(url),
         build_files_detected: Vec::new(),
+        tool_checks,
     })
 }

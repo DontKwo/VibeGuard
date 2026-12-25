@@ -52,19 +52,80 @@
   --ui-scrim: rgba(2, 6, 23, 0.76);
 }
 
-* {
-  box-sizing: border-box;
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    min-height: 100%;
+    background-color: var(--ui-bg);
+    color: var(--ui-text);
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  input:not([type="checkbox"]):not([type="radio"]),
+  select {
+    min-height: var(--ctl-min);
+    min-width: var(--ctl-min);
+    border-radius: var(--ui-radius);
+    transition:
+      background-color var(--motion-frequent) ease,
+      border-color var(--motion-frequent) ease,
+      transform var(--motion-frequent) var(--motion-spring);
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]),
+  select {
+    background-color: var(--ui-surface);
+    color: var(--ui-text);
+    border: 1px solid var(--ui-border);
+    padding: 0 12px;
+    font-size: 0.875rem;
+  }
+
+  button,
+  .ui-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 0 14px;
+    font-size: 0.875rem;
+    font-weight: 500;
+    border: 1px solid var(--ui-border);
+    background-color: transparent;
+    color: var(--ui-text);
+    cursor: pointer;
+    text-decoration: none;
+  }
+
+  button:hover:not(:disabled),
+  .ui-btn:hover:not(:disabled) {
+    background-color: var(--ui-surface-2);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--ui-accent);
+    outline-offset: 2px;
+  }
+
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
 }
 
-html,
-body {
-  margin: 0;
-  min-height: 100%;
-  background-color: var(--ui-bg);
-  color: var(--ui-text);
-  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
+.vg-search-input {
+  padding-left: 2.65rem !important;
 }
 
 .ui-selectable-text {
@@ -77,60 +138,10 @@ body {
   word-break: break-all;
 }
 
-.vg-ctl,
-button,
-input:not([type="checkbox"]):not([type="radio"]),
-select {
+.vg-ctl {
   min-height: var(--ctl-min);
   min-width: var(--ctl-min);
   border-radius: var(--ui-radius);
-  transition:
-    background-color var(--motion-frequent) ease,
-    border-color var(--motion-frequent) ease,
-    transform var(--motion-frequent) var(--motion-spring);
-}
-
-input:not([type="checkbox"]):not([type="radio"]),
-select {
-  background-color: var(--ui-surface);
-  color: var(--ui-text);
-  border: 1px solid var(--ui-border);
-  padding: 0 12px;
-  font-size: 0.875rem;
-}
-
-button,
-.ui-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 0 14px;
-  font-size: 0.875rem;
-  font-weight: 500;
-  border: 1px solid var(--ui-border);
-  background-color: transparent;
-  color: var(--ui-text);
-  cursor: pointer;
-  text-decoration: none;
-}
-
-button:hover:not(:disabled),
-.ui-btn:hover:not(:disabled) {
-  background-color: var(--ui-surface-2);
-}
-
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-select:focus-visible {
-  outline: 2px solid var(--ui-accent);
-  outline-offset: 2px;
-}
-
-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .ui-btn-primary {

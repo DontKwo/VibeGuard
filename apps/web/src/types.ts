@@ -35,6 +35,40 @@ export interface AndroidPackageReport {
   signer_changed_from_baseline: boolean;
 }
 
+export type ScanDepth = "quick" | "medium" | "deep" | "custom";
+
+export interface ToolCheckResult {
+  id: string;
+  label: string;
+  description: string;
+  status: string;
+  summary: string;
+}
+
+export interface ScanToolConfig {
+  depth: ScanDepth;
+  use_yara: boolean;
+  use_binary_audit: boolean;
+  use_archive_unpack: boolean;
+  use_secret_audit: boolean;
+  use_authenticode: boolean;
+  use_defender_cli: boolean;
+  use_clamav_cli: boolean;
+  use_circl_hashlookup: boolean;
+  use_osv_dev: boolean;
+  use_virustotal: boolean;
+}
+
+export interface ExternalToolAvailability {
+  id: string;
+  label: string;
+  description: string;
+  category: string;
+  available: boolean;
+  requires_network: boolean;
+  availability_note: string;
+}
+
 export interface ScanReport {
   target_name: string;
   verdict: VerdictKind;
@@ -51,6 +85,7 @@ export interface ScanReport {
   engine_profile: string;
   origin_hint: string | null;
   build_files_detected: string[];
+  tool_checks?: ToolCheckResult[];
 }
 
 export interface VirtualFileInput {
@@ -88,9 +123,17 @@ export interface AdminHolderEntry {
 
 export interface AdminSnapshot {
   is_app_elevated: boolean;
+  session_unlocked?: boolean;
   holders: AdminHolderEntry[];
   startup: StartupEntry[];
   remediation_note: string;
+}
+
+export interface BatchAdminRevokeItem {
+  kind: string;
+  scope: string;
+  target: string;
+  pid: number | null;
 }
 
 export interface SandboxPolicy {
@@ -99,6 +142,7 @@ export interface SandboxPolicy {
   allow_camera_mic: boolean;
   allow_clipboard: boolean;
   allow_child_processes: boolean;
+  allow_devices?: boolean;
   allow_admin: boolean;
   memory_limit_mb: number;
   time_limit_secs: number | null;
@@ -163,6 +207,7 @@ export interface InstalledAppCandidate {
 
 export interface SandboxAppRule {
   id: string;
+  group_name?: string;
   app_name: string;
   executable_path: string;
   preset: string;
@@ -170,6 +215,7 @@ export interface SandboxAppRule {
   allow_camera_mic: boolean;
   allow_clipboard: boolean;
   allow_child_processes: boolean;
+  allow_devices?: boolean;
   memory_limit_mb: number;
   time_limit_secs: number | null;
   shared_folder: string | null;
@@ -181,6 +227,7 @@ export interface SandboxAppRule {
 
 export interface SaveSandboxAppInput {
   id: string;
+  group_name?: string;
   app_name: string;
   executable_path: string;
   preset: string;
@@ -188,6 +235,28 @@ export interface SaveSandboxAppInput {
   allow_camera_mic: boolean;
   allow_clipboard: boolean;
   allow_child_processes: boolean;
+  allow_devices: boolean;
+  memory_limit_mb: number;
+  time_limit_secs: number | null;
+  shared_folder: string | null;
+  create_desktop_shortcut: boolean;
+  try_ifeo_intercept: boolean;
+}
+
+export interface SandboxTargetEntry {
+  app_name: string;
+  executable_path: string;
+}
+
+export interface SaveSandboxGroupInput {
+  group_name: string;
+  targets: SandboxTargetEntry[];
+  preset: string;
+  allow_network: boolean;
+  allow_camera_mic: boolean;
+  allow_clipboard: boolean;
+  allow_child_processes: boolean;
+  allow_devices: boolean;
   memory_limit_mb: number;
   time_limit_secs: number | null;
   shared_folder: string | null;

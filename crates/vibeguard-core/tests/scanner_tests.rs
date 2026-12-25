@@ -1,7 +1,7 @@
 use std::io::Write;
 
 use vibeguard_core::Scanner;
-use vibeguard_core::types::{ContentKind, EngineProfile, ScanLimits, Verdict, VirtualEntry};
+use vibeguard_core::types::{ContentKind, EngineProfile, ScanDepth, ScanLimits, ScanToolConfig, Verdict, VirtualEntry};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
@@ -218,4 +218,27 @@ fn parses_windows_lnk_and_xdg_desktop_shortcuts_safely() {
     let parsed = vibeguard_core::shortcut::parse_shortcut_metadata("run.lnk", &lnk).expect("lnk parsed");
     assert_eq!(parsed.relative_path.as_deref(), Some("powershell.exe"));
     assert_eq!(parsed.arguments.as_deref(), Some("-enc SQBFAFgA"));
+}
+
+#[test]
+fn supports_scan_depth_modes_double_extensions_and_defense_tamper_rules() {
+    let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()).expect("scanner");
+    let quick = ScanToolConfig::from_depth(ScanDepth::Quick);
+    assert!(!quick.use_archive_unpack);
+    assert!(!quick.use_defender_cli);
+
+    let deep = ScanToolConfig::from_depth(ScanDepth::Deep);
+    assert!(deep.use_circl_hashlookup);
+    assert!(deep.use_osv_dev);
+    assert!(deep.use_virustotal);
+
+    let fake_doc = scanner.scan_bytes_with_config("invoice.pdf.exe", b"MZdummy", None, &[], &deep);
+    assert_eq!(fake_doc.verdict, Verdict::Suspicious);
+    assert!(fake_doc.findings.iter().any(|f| f.id == "DISGUISED_DOUBLE_EXTENSION"));
+    assert!(!fake_doc.tool_checks.is_empty());
+
+    let tamper_cmd = ["Set-MpPreference ", "-DisableRealtimeMonitoring $true"].concat();
+    let tamper_report = scanner.scan_bytes_with_config("setup.ps1", tamper_cmd.as_bytes(), None, &[], &quick);
+    assert_eq!(tamper_report.verdict, Verdict::Suspicious);
+    assert!(tamper_report.findings.iter().any(|f| f.id.contains("Suspicious_Defense_Tampering")));
 }

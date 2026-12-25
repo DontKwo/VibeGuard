@@ -413,9 +413,9 @@ export function InstalledProgramsPanel({
             type="search"
             value={searchQuery}
             aria-label="Filter installed programs"
-            placeholder="Search programs by name, path, or source..."
+            placeholder="Search programs by name or location..."
             onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setSearchQuery(ev.target.value)}
-            className="w-full pl-9"
+            className="vg-search-input w-full"
           />
         </div>
         <select

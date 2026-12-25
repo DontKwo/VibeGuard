@@ -128,6 +128,7 @@ fn builds_virustotal_links_and_parses_v3_reports() {
 
     let mut rule = SandboxAppRule {
         id: format!("test-wrap-{}", std::process::id()),
+        group_name: "Untrusted Tools".to_string(),
         app_name: "DummyApp".to_string(),
         executable_path: "dummy.exe".to_string(),
         preset: "strict_offline".to_string(),
@@ -135,6 +136,7 @@ fn builds_virustotal_links_and_parses_v3_reports() {
         allow_camera_mic: false,
         allow_clipboard: false,
         allow_child_processes: false,
+        allow_devices: false,
         memory_limit_mb: 512,
         time_limit_secs: Some(60),
         shared_folder: None,

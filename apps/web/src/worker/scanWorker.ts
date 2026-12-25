@@ -1,12 +1,18 @@
-import type { ScanReport, VirtualFileInput } from "../types";
+import type { ScanReport, ScanToolConfig, VirtualFileInput } from "../types";
 
 interface WasmScannerModule {
   default: () => Promise<unknown>;
   init_worker: () => void;
   engine_capabilities: () => unknown;
   scan_bytes: (name: string, data: Uint8Array) => ScanReport;
+  scan_bytes_configured?: (name: string, data: Uint8Array, config: ScanToolConfig) => ScanReport;
   scan_url: (rawUrl: string) => ScanReport;
   scan_virtual_tree: (rootName: string, entries: VirtualFileInput[]) => ScanReport;
+  scan_virtual_tree_configured?: (
+    rootName: string,
+    entries: VirtualFileInput[],
+    config: ScanToolConfig,
+  ) => ScanReport;
   WasmSha256Stream: new () => {
     update: (chunk: Uint8Array) => void;
     finalize_hex: () => string;
@@ -14,10 +20,10 @@ interface WasmScannerModule {
 }
 
 type WorkerRequest =
-  | { id: string; op: "scan_bytes"; name: string; bytes: Uint8Array }
-  | { id: string; op: "scan_large_file"; name: string; file: File }
+  | { id: string; op: "scan_bytes"; name: string; bytes: Uint8Array; config?: ScanToolConfig }
+  | { id: string; op: "scan_large_file"; name: string; file: File; config?: ScanToolConfig }
   | { id: string; op: "scan_url"; url: string }
-  | { id: string; op: "scan_tree"; rootName: string; entries: VirtualFileInput[] }
+  | { id: string; op: "scan_tree"; rootName: string; entries: VirtualFileInput[]; config?: ScanToolConfig }
   | { id: string; op: "capabilities" };
 
 let loadedModule: WasmScannerModule | null = null;
@@ -43,7 +49,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>): Promise<void> => {
       return;
     }
     if (req.op === "scan_bytes") {
-      const report = wasm.scan_bytes(req.name, req.bytes);
+      const report =
+        req.config && wasm.scan_bytes_configured
+          ? wasm.scan_bytes_configured(req.name, req.bytes, req.config)
+          : wasm.scan_bytes(req.name, req.bytes);
       self.postMessage({ id: req.id, ok: true, result: report });
       return;
     }
@@ -67,7 +76,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>): Promise<void> => {
         }
       }
       const fullSha = hasher.finalize_hex();
-      const report = wasm.scan_bytes(req.name, headerBytes);
+      const report =
+        req.config && wasm.scan_bytes_configured
+          ? wasm.scan_bytes_configured(req.name, headerBytes, req.config)
+          : wasm.scan_bytes(req.name, headerBytes);
       report.sha256 = fullSha;
       report.size_bytes = file.size;
       report.truncated_reason = `Header and signature inspection covered first 64 MB in browser memory; full SHA-256 computed across ${file.size.toLocaleString()} bytes.`;
@@ -79,7 +91,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>): Promise<void> => {
       self.postMessage({ id: req.id, ok: true, result: report });
       return;
     }
-    const report = wasm.scan_virtual_tree(req.rootName, req.entries);
+    const report =
+      req.config && wasm.scan_virtual_tree_configured
+        ? wasm.scan_virtual_tree_configured(req.rootName, req.entries, req.config)
+        : wasm.scan_virtual_tree(req.rootName, req.entries);
     self.postMessage({ id: req.id, ok: true, result: report });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

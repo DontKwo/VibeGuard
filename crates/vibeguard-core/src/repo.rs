@@ -268,15 +268,38 @@ pub fn inspect_text_secrets_if_utf8(path: &str, data: &[u8], findings: &mut Vec<
         });
     }
 
-    if has_prefixed_token(text, "AKIA", 16) || has_prefixed_token(text, "ghp_", 20) {
+    if has_prefixed_token(text, "AKIA", 16)
+        || has_prefixed_token(text, "ghp_", 20)
+        || has_prefixed_token(text, "github_pat_", 24)
+        || has_prefixed_token(text, "sk_live_", 20)
+        || has_prefixed_token(text, "xoxb-", 20)
+    {
         findings.push(Finding {
             id: "SECRET_API_TOKEN".to_string(),
             severity: Severity::High,
             category: "secrets".to_string(),
-            title: "Potential exposed cloud or git token".to_string(),
-            detail: "Matched high-confidence token prefix pattern.".to_string(),
+            title: "Potential exposed cloud, payment, or git token".to_string(),
+            detail: "Matched high-confidence API token prefix pattern.".to_string(),
             path: path.to_string(),
         });
+    }
+
+    if let Some(file_name) = path.rsplit(['/', '\\']).next() {
+        let lower_name = file_name.to_ascii_lowercase();
+        let double_ext_pairs = [
+            ".pdf.exe", ".doc.exe", ".docx.exe", ".jpg.exe", ".png.exe", ".txt.exe",
+            ".pdf.scr", ".zip.exe", ".pdf.bat", ".pdf.ps1",
+        ];
+        if double_ext_pairs.iter().any(|suffix| lower_name.ends_with(suffix)) {
+            findings.push(Finding {
+                id: "DISGUISED_DOUBLE_EXTENSION".to_string(),
+                severity: Severity::High,
+                category: "deception".to_string(),
+                title: "Filename disguises an executable as a document or image".to_string(),
+                detail: format!("'{file_name}' ends in a runnable extension hidden after a harmless extension."),
+                path: path.to_string(),
+            });
+        }
     }
 }
 

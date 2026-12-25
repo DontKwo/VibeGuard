@@ -104,30 +104,43 @@ function loadHashMap() {
   return hashes;
 }
 
-const TAURI_MOCK_SCRIPT = `window.__TAURI_INTERNALS__ = {
+const TAURI_MOCK_SCRIPT = `window.__VG_UNLOCKED__ = false;
+window.__TAURI_INTERNALS__ = {
   invoke: async (cmd, args) => {
-    if (cmd === "scan_bytes_ipc") return { target_name: "note.txt", verdict: "no_threats_found", reasons: ["No threats"], detected_type: "plain_text", sha256: "0".repeat(64), blake3: "0".repeat(64), size_bytes: 5, entropy: 2.1, findings: [], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: null, build_files_detected: [] };
-    if (cmd === "scan_url_ipc") return { target_name: args?.url || "https://example.com", verdict: "no_threats_found", reasons: ["HTTPS URL inspected cleanly"], detected_type: "web_url", sha256: "c".repeat(64), blake3: "d".repeat(64), size_bytes: 19, entropy: 3.4, findings: [], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: args?.url || "https://example.com", build_files_detected: [] };
+    if (cmd === "scan_bytes_ipc") return { target_name: "note.txt", verdict: "no_threats_found", reasons: ["No threats"], detected_type: "plain_text", sha256: "0".repeat(64), blake3: "0".repeat(64), size_bytes: 5, entropy: 2.1, findings: [], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: null, build_files_detected: [], tool_checks: [{ id: "yara_x", label: "Malware Pattern Rules (YARA-X)", description: "Patterns", status: "clean", summary: "Clean" }] };
+    if (cmd === "scan_url_ipc") return { target_name: args?.url || "https://example.com", verdict: "no_threats_found", reasons: ["HTTPS URL inspected cleanly"], detected_type: "web_url", sha256: "c".repeat(64), blake3: "d".repeat(64), size_bytes: 19, entropy: 3.4, findings: [], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: args?.url || "https://example.com", build_files_detected: [], tool_checks: [{ id: "url_structure", label: "Website Link Structure Check", description: "URL", status: "clean", summary: "Clean" }] };
     if (cmd === "scan_path_ipc") {
-      await new Promise((r) => setTimeout(r, 90));
-      return { target_name: "tool-runner.exe", verdict: "suspicious", reasons: ["Resolved link target: shortcuts/tool.lnk to tools/tool-runner.exe", "BIN_UNSIGNED"], detected_type: "windows_pe", sha256: "1".repeat(64), blake3: "2".repeat(64), size_bytes: 140086128, entropy: 6.1, findings: [{ id: "BIN_UNSIGNED", severity: "medium", category: "signature", title: "Unsigned executable", detail: "No Authenticode signature", path: "tool-runner.exe" }], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: "Shortcut shortcuts/tool.lnk to tools/tool-runner.exe", build_files_detected: [] };
+      await new Promise((r) => setTimeout(r, 70));
+      return { target_name: "tool-runner.exe", verdict: "suspicious", reasons: ["Resolved link target: shortcuts/tool.lnk to tools/tool-runner.exe", "Unsigned app"], detected_type: "windows_pe", sha256: "1".repeat(64), blake3: "2".repeat(64), size_bytes: 140086128, entropy: 6.1, findings: [{ id: "BIN_UNSIGNED", severity: "medium", category: "signature", title: "Unsigned executable", detail: "No Authenticode signature", path: "tool-runner.exe" }], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: "Shortcut shortcuts/tool.lnk to tools/tool-runner.exe", build_files_detected: [], tool_checks: [{ id: "yara_x", label: "Malware Pattern Rules (YARA-X)", description: "Patterns", status: "clean", summary: "Clean" }, { id: "defender_cli", label: "Microsoft Defender Second Opinion", description: "Defender", status: "clean", summary: "0 threats" }] };
     }
+    if (cmd === "get_external_tools_ipc") return [
+      { id: "yara_x", label: "Malware Pattern Rules (YARA-X)", description: "Pattern scan", category: "local", available: true, requires_network: false, availability_note: "Built in" },
+      { id: "defender_cli", label: "Microsoft Defender Second Opinion", description: "Defender CLI", category: "local_external", available: true, requires_network: false, availability_note: "Installed on this PC" },
+      { id: "virustotal", label: "VirusTotal Cloud Check", description: "70+ engines", category: "online", available: true, requires_network: true, availability_note: "Ready" }
+    ];
     if (cmd === "open_external_url_ipc") return null;
     if (cmd === "get_capabilities_ipc") return { features: [{ feature: "Network Firewall", level: "full", reason: "Windows Defender Firewall" }] };
     if (cmd === "list_network_rules_ipc") return [{ id: "rule-1", rule_name: "VibeGuard_rule-1", display_name: "Blocked ToolRunner", direction: "outbound", action: "block", enabled: true, program: "tools/tool-runner.exe", profile: "all", source: "windows_firewall", expires_at_unix: null, temporary_kind: "persistent" }];
-    if (cmd === "get_admin_snapshot_ipc") return { is_app_elevated: false, holders: [{ id: "pid-888", name: "admin-tool.exe", kind: "running_process", executable_path: "tools/admin-tool.exe", pid: 888, scope: "Running Elevated Process", detail: "PID 888 | tools/admin-tool.exe", is_critical: false, can_revoke: true, can_temp_grant: true, expires_at_unix: null, active_override: null }, { id: "layer-hkcu-demo", name: "Updater.exe", kind: "elevation_layer", executable_path: "tools/updater.exe", pid: null, scope: "HKCU Always Run as Admin", detail: "tools/updater.exe (~ RUNASADMIN)", is_critical: false, can_revoke: true, can_temp_grant: true, expires_at_unix: null, active_override: null }, { id: "adm-grant-1", name: "TempTool.exe", kind: "admin_grant", executable_path: "tools/temp-tool.exe", pid: null, scope: "Temporary Admin Grant", detail: "elevation_layer|HKCU", is_critical: false, can_revoke: true, can_temp_grant: false, expires_at_unix: 1900000000, active_override: "admin_grant" }], startup: [{ name: "DemoSvc", source: "HKLM", command: "tools/demo.exe", runs_elevated: true }], remediation_note: "ok" };
+    if (cmd === "get_admin_session_status_ipc") return window.__VG_UNLOCKED__;
+    if (cmd === "unlock_admin_session_ipc") { window.__VG_UNLOCKED__ = true; return null; }
+    if (cmd === "lock_admin_session_ipc") { window.__VG_UNLOCKED__ = false; return null; }
+    if (cmd === "get_admin_snapshot_ipc") return { is_app_elevated: false, session_unlocked: window.__VG_UNLOCKED__, holders: [{ id: "pid-888", name: "admin-tool.exe", kind: "running_process", executable_path: "tools/admin-tool.exe", pid: 888, scope: "Running Elevated Process", detail: "PID 888 | tools/admin-tool.exe", is_critical: false, can_revoke: true, can_temp_grant: true, expires_at_unix: null, active_override: null }, { id: "layer-hkcu-demo", name: "Updater.exe", kind: "elevation_layer", executable_path: "tools/updater.exe", pid: null, scope: "HKCU Always Run as Admin", detail: "tools/updater.exe (~ RUNASADMIN)", is_critical: false, can_revoke: true, can_temp_grant: true, expires_at_unix: null, active_override: null }, { id: "adm-grant-1", name: "TempTool.exe", kind: "admin_grant", executable_path: "tools/temp-tool.exe", pid: null, scope: "Temporary Admin Grant", detail: "elevation_layer|HKCU", is_critical: false, can_revoke: true, can_temp_grant: false, expires_at_unix: 1900000000, active_override: "admin_grant" }], startup: [], remediation_note: "ok" };
     if (cmd === "revoke_admin_holder_ipc") return "Revoked admin privilege.";
+    if (cmd === "revoke_admin_batch_ipc") return "Updated admin rights on selected items.";
     if (cmd === "restore_admin_holder_ipc") return "Restored admin privilege.";
     if (cmd === "grant_admin_temp_ipc") return "Granted temporary admin rights.";
+    if (cmd === "grant_admin_batch_ipc") return "Granted temporary admin rights in batch.";
+    if (cmd === "apply_combined_app_access_ipc") return "Applied Internet & Admin changes together.";
     if (cmd === "request_app_elevation_ipc") return null;
-    if (cmd === "apply_network_block_ipc") return "Applied Windows Firewall block rule.";
-    if (cmd === "apply_temp_allow_ipc") return "Paused 1 block rule(s) temporarily.";
-    if (cmd === "toggle_os_firewall_rule_ipc") return "Toggled firewall rule.";
+    if (cmd === "apply_network_block_ipc" || cmd === "apply_network_block_batch_ipc") return "Applied Windows Firewall block rule.";
+    if (cmd === "apply_temp_allow_ipc" || cmd === "apply_temp_allow_batch_ipc") return "Paused 1 block rule(s) temporarily.";
+    if (cmd === "toggle_os_firewall_rule_ipc" || cmd === "batch_mutate_os_firewall_rules_ipc") return "Updated firewall rule(s).";
     if (cmd === "remove_os_firewall_rule_ipc") return "Removed firewall rule.";
     if (cmd === "get_sandbox_info_ipc") return { strength: "app_container_restricted", presets: [] };
     if (cmd === "list_installed_apps_ipc") return [{ name: "ToolRunner", executable_path: "tools/tool-runner.exe", source: "Start Menu", resolved_via: "StartMenu/ToolRunner.lnk" }, { name: "SlowRunner", executable_path: "tools/slow-runner.exe", source: "ProgramFiles", resolved_via: null }];
-    if (cmd === "list_sandbox_apps_ipc") return [{ id: "app-1", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "build_repo", allow_network: true, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, memory_limit_mb: 512, time_limit_secs: 300, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: false, enabled: true }];
-    if (cmd === "save_sandbox_app_ipc") return { rule: { id: "app-1", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "build_repo", allow_network: true, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, memory_limit_mb: 512, time_limit_secs: 300, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: false, enabled: true }, status_note: "Wrapper created" };
+    if (cmd === "list_sandbox_apps_ipc") return [{ id: "app-1", group_name: "Untrusted Tools", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "strict_offline", allow_network: false, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, allow_devices: false, memory_limit_mb: 512, time_limit_secs: 300, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: true, enabled: true }];
+    if (cmd === "save_sandbox_group_ipc") return "Saved sandbox rule 'Untrusted Tools' for 2 program(s).";
+    if (cmd === "save_sandbox_app_ipc") return { rule: { id: "app-1", group_name: "Untrusted Tools", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "strict_offline", allow_network: false, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, allow_devices: false, memory_limit_mb: 512, time_limit_secs: 300, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: true, enabled: true }, status_note: "Wrapper created" };
     if (cmd === "get_vt_api_key_ipc") return null;
     if (cmd === "pick_executable_ipc") return "tools/tool-runner.exe";
     if (cmd === "pick_scan_target_ipc") return "Desktop/ToolRunner.lnk";
@@ -177,6 +190,8 @@ async function runWithPlaywright(chromium, outDir, hashes) {
   await recordClick(page, "scan.omnibar_submit");
   await page.getByTestId("scan.omnibar_input").fill("https://example.com");
   pushInteraction("scan.omnibar_input", "keyboard", "enabled", 5);
+  await recordClick(page, "scan.depth_quick");
+  await recordClick(page, "scan.tools_toggle");
   await recordClick(page, "scan.caps_toggle");
   await recordClick(page, "nav.network");
   await recordClick(page, "browser.open_downloads");
@@ -298,6 +313,14 @@ async function runWithCdp(chromePath, outDir, hashes) {
     };
 
     await clickId("scan.omnibar_submit");
+    await clickId("scan.depth_quick");
+    await clickId("scan.depth_medium");
+    await clickId("scan.depth_deep");
+    await clickId("scan.depth_custom");
+    await clickId("scan.tool_checkbox");
+    await clickId("scan.tool_checkbox");
+    await clickId("scan.tools_toggle");
+
     await typeId("scan.omnibar_input", "https://example.com");
     await clickId("scan.omnibar_submit");
     await new Promise((resolve) => setTimeout(resolve, 600));
@@ -331,9 +354,14 @@ async function runWithCdp(chromePath, outDir, hashes) {
     fs.writeFileSync(path.join(outDir, "01_desktop_main.png"), Buffer.from(desktopDark.data, "base64"));
 
     await clickId("virustotal.check_btn");
+    await clickId("report.toggle_details");
     await clickId("more.toggle");
     await typeId("vt.api_key_input", "demo-vt-key");
     await clickId("vt.save_key_btn");
+    await clickId("report.copy_sha256");
+    await clickId("report.export_json");
+    await clickId("report.export_md");
+    await clickId("report.toggle_details");
 
     await cdp.evalJs(`(() => {
       const finput = document.querySelector('[data-testid="scan.folder_input"]');
@@ -351,10 +379,6 @@ async function runWithCdp(chromePath, outDir, hashes) {
 
     for (const id of [
       "scan.browse_btn",
-      "report.toggle_details",
-      "report.toggle_details",
-      "report.export_json",
-      "report.export_md",
       "scan.caps_toggle",
       "check.mode_programs",
       "programs.open_downloads",
@@ -455,7 +479,6 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await typeId("scan.omnibar_input", "Desktop/ToolRunner.lnk");
     await clickId("scan.omnibar_submit");
     await new Promise((resolve) => setTimeout(resolve, 250));
-    await clickId("report.copy_sha256");
     await clickId("virustotal.check_btn");
     await new Promise((resolve) => setTimeout(resolve, 120));
     await clickId("virustotal.upload_btn");
@@ -468,6 +491,14 @@ async function runWithCdp(chromePath, outDir, hashes) {
 
     await clickId("check.mode_programs");
     await new Promise((resolve) => setTimeout(resolve, 200));
+    const searchPadOk = await cdp.evalJs(`(() => {
+      const inp = document.querySelector('.vg-search-input');
+      if (!inp) return true;
+      return parseFloat(window.getComputedStyle(inp).paddingLeft) >= 36;
+    })()`);
+    if (!searchPadOk) {
+      throw new Error("Search bar paddingLeft must be >= 36px so the search icon never overlaps text");
+    }
     await typeId("programs.search", "Tool");
     await typeId("programs.filter", "all");
     await clickId("programs.use_vt");
@@ -499,20 +530,35 @@ async function runWithCdp(chromePath, outDir, hashes) {
 
     await clickId("nav.network");
     await new Promise((resolve) => setTimeout(resolve, 150));
+    await clickId("net.unlock_session");
     await typeId("net.program_search", "Tool");
-    await typeId("net.installed_select", "tools/tool-runner.exe");
+    await clickId("net.select_all_apps");
+    await clickId("net.program_checkbox");
+    await clickId("net.program_checkbox");
     await clickId("net.browse_btn");
     await typeId("net.app_input", "tools/tool-runner.exe");
     await typeId("net.medium_select", "wifi");
-    await typeId("net.duration_select", "600");
+    await clickId("duration.preset_1h");
+    await clickId("duration.preset_forever");
+    await clickId("duration.preset_10m");
+    await typeId("duration.unit", "minutes");
+    await typeId("duration.amount", "25");
+    await typeId("net.combined_admin", "revoke");
     await clickId("net.temp_block");
     await clickId("net.temp_allow");
+    await typeId("net.combined_admin", "none");
     await clickId("net.apply_block");
     await typeId("net.rule_search", "Tool");
     await typeId("net.rule_filter", "all");
+    await clickId("net.select_all_rules");
+    await clickId("net.rule_checkbox");
+    await clickId("net.rule_checkbox");
+    await clickId("net.batch_disable");
+    await clickId("net.batch_enable");
     await clickId("net.rule_temp_allow");
     await clickId("net.toggle_rule");
     await clickId("net.clear_rule");
+    await clickId("net.batch_remove");
     await clickId("net.refresh");
     await clickId("net.panic_btn");
     await clickId("confirm.proceed");
@@ -520,17 +566,25 @@ async function runWithCdp(chromePath, outDir, hashes) {
 
     await clickId("nav.admin");
     await new Promise((resolve) => setTimeout(resolve, 200));
+    await clickId("admin.lock_session");
+    await clickId("sidebar.unlock_admin");
+    await clickId("admin.lock_session");
     await clickId("admin.elevate");
     await clickId("admin.refresh");
     await typeId("admin.program_search", "Tool");
-    await typeId("admin.installed_select", "tools/tool-runner.exe");
+    await clickId("admin.select_all_programs");
+    await clickId("admin.program_checkbox");
+    await clickId("admin.program_checkbox");
     await clickId("admin.grant_browse");
     await typeId("admin.grant_input", "tools/tool-runner.exe");
-    await typeId("admin.grant_duration", "600");
+    await typeId("admin.combined_net", "block");
     await clickId("admin.launch_elevated");
     await clickId("admin.grant_btn");
-    await typeId("admin.revoke_duration", "3600");
     await typeId("admin.holder_search", "");
+    await clickId("admin.select_all_holders");
+    await clickId("admin.holder_checkbox");
+    await clickId("admin.holder_checkbox");
+    await clickId("admin.revoke_selected");
     await clickId("admin.restore_btn");
     await clickId("admin.revoke_btn");
     await clickId("admin.temp_revoke_btn");
@@ -542,15 +596,21 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await clickId("nav.sandbox");
     await new Promise((resolve) => setTimeout(resolve, 200));
     await typeId("sandbox.app_search", "Tool");
+    await clickId("sandbox.select_all_apps");
+    await clickId("sandbox.program_checkbox");
+    await clickId("sandbox.program_checkbox");
     await clickId("sandbox.browse_btn");
-    await typeId("sandbox.installed_select", "tools/tool-runner.exe");
-    await typeId("sandbox.app_name", "ToolRunner");
+    await typeId("sandbox.app_name", "Untrusted Tools");
     await clickId("sandbox.launch_btn");
     await typeId("sandbox.exe_input", "sample_tool.exe");
     await typeId("sandbox.preset_select", "build_repo");
     await clickId("numeric.input");
     await clickId("sandbox.allow_net");
     await clickId("sandbox.allow_child");
+    await clickId("sandbox.allow_clipboard");
+    await clickId("sandbox.allow_camera_mic");
+    await clickId("sandbox.allow_devices");
+    await typeId("sandbox.shared_folder", "SandboxWork");
     await clickId("sandbox.create_shortcut");
     await clickId("sandbox.try_ifeo");
     await clickId("sandbox.save_rule_btn");
@@ -626,6 +686,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+  process.stderr.write(`${err instanceof Error ? err.stack || err.message : String(err)}\n`);
   process.exit(1);
 });

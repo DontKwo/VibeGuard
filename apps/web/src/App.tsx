@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sun,
+  Unlock,
   UserCheck,
 } from "lucide-react";
 import { AdminRightsPanel } from "./components/AdminRightsPanel";
@@ -23,16 +24,19 @@ import { ScannerWorkspace, type CheckMode } from "./components/ScannerWorkspace"
 import { fetchPublicGitHubRepo, parseGitHubRepoUrl } from "./lib/githubFetch";
 import { exportScanReportJson, exportScanReportMarkdown } from "./lib/reportExport";
 import { createRuntimeBridge, type RuntimeBridge } from "./lib/scannerBridge";
-import { NATIVE_DOWNLOAD_LINKS, UI_STRINGS } from "./strings";
+import { NATIVE_DOWNLOAD_LINKS, UI_STRINGS, defaultScanToolConfig } from "./strings";
 import type {
   AdminHolderEntry,
   AdminSnapshot,
+  BatchAdminRevokeItem,
+  ExternalToolAvailability,
   ExtrasSnapshot,
   InstalledAppCandidate,
   PlatformCapability,
   SandboxAppRule,
   SandboxInfo,
   ScanReport,
+  ScanToolConfig,
   SystemFirewallRule,
   VirtualFileInput,
   VirusTotalReview,
@@ -119,6 +123,8 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [activeTab, setActiveTab] = useState<ActiveTab>("check");
   const [checkMode, setCheckMode] = useState<CheckMode>("single");
+  const [scanConfig, setScanConfig] = useState<ScanToolConfig>(() => defaultScanToolConfig("medium"));
+  const [externalTools, setExternalTools] = useState<ExternalToolAvailability[]>([]);
   const [dragging, setDragging] = useState<boolean>(false);
   const [scanning, setScanning] = useState<boolean>(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -129,20 +135,24 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
   const [omnibarValue, setOmnibarValue] = useState<string>("");
   const [capabilities, setCapabilities] = useState<PlatformCapability[]>([]);
   const [adminSnap, setAdminSnap] = useState<AdminSnapshot | null>(null);
+  const [sessionUnlocked, setSessionUnlocked] = useState<boolean>(false);
   const [sandboxInfo, setSandboxInfo] = useState<SandboxInfo | null>(null);
   const [extrasSnap, setExtrasSnap] = useState<ExtrasSnapshot | null>(null);
   const [quarantineInputPath, setQuarantineInputPath] = useState<string>("");
   const [netAppPath, setNetAppPath] = useState<string>("");
   const [netMedium, setNetMedium] = useState<string>("all");
-  const [netDurationSecs, setNetDurationSecs] = useState<string>("600");
   const [netRules, setNetRules] = useState<SystemFirewallRule[]>([]);
   const [sandboxExe, setSandboxExe] = useState<string>("");
+  const [sandboxGroupName, setSandboxGroupName] = useState<string>("");
   const [sandboxPreset, setSandboxPreset] = useState<string>("strict_offline");
   const [sandboxAllowNet, setSandboxAllowNet] = useState<boolean>(false);
+  const [sandboxAllowCameraMic, setSandboxAllowCameraMic] = useState<boolean>(false);
+  const [sandboxAllowClipboard, setSandboxAllowClipboard] = useState<boolean>(false);
   const [sandboxAllowChild, setSandboxAllowChild] = useState<boolean>(false);
+  const [sandboxAllowDevices, setSandboxAllowDevices] = useState<boolean>(false);
+  const [sandboxSharedFolder, setSandboxSharedFolder] = useState<string>("");
   const [sandboxCreateShortcut, setSandboxCreateShortcut] = useState<boolean>(true);
-  const [sandboxTryIfeo, setSandboxTryIfeo] = useState<boolean>(false);
-  const [sandboxAppName, setSandboxAppName] = useState<string>("");
+  const [sandboxTryIfeo, setSandboxTryIfeo] = useState<boolean>(true);
   const [sandboxMemoryMb, setSandboxMemoryMb] = useState<number>(512);
   const [sandboxTimeLimitSecs, setSandboxTimeLimitSecs] = useState<number>(300);
   const [installedApps, setInstalledApps] = useState<InstalledAppCandidate[]>([]);
@@ -189,6 +199,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
     }
     const snap = await bridge.getAdminSnapshot();
     setAdminSnap(snap);
+    setSessionUnlocked(Boolean(snap.is_app_elevated || snap.session_unlocked));
   }, [bridge]);
 
   const refreshQuarantine = useCallback(async (): Promise<void> => {
@@ -212,6 +223,16 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         if (mounted) {
           setErrorText(err instanceof Error ? err.message : String(err));
         }
+      });
+    bridge
+      .getExternalTools()
+      .then((tools) => {
+        if (mounted) {
+          setExternalTools(Array.isArray(tools) ? tools : []);
+        }
+      })
+      .catch(() => {
+        // Non-fatal tool list fallback
       });
     bridge
       .getVtApiKey()
@@ -265,10 +286,25 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
     }
   }, [bridge, activeTab, refreshNetworkRules, refreshAdminSnapshot, refreshQuarantine]);
 
+  const handleUnlockSession = useCallback(async (): Promise<void> => {
+    setErrorText(null);
+    await bridge.unlockAdminSession();
+    setSessionUnlocked(true);
+    setStatusNote("Admin session unlocked; changes now apply right away without extra prompts.");
+    triggerPulse();
+    await refreshAdminSnapshot();
+  }, [bridge, refreshAdminSnapshot, triggerPulse]);
+
+  const handleLockSession = useCallback(async (): Promise<void> => {
+    await bridge.lockAdminSession();
+    setSessionUnlocked(Boolean(adminSnap?.is_app_elevated));
+    setStatusNote("Admin session locked.");
+  }, [adminSnap?.is_app_elevated, bridge]);
+
   const maybeAutoFetchVirusTotal = useCallback(
     async (scanned: ScanReport, targetUrl: string | null): Promise<void> => {
       const key = vtApiKey.trim();
-      if (!key) {
+      if (!key || !scanConfig.use_virustotal) {
         return;
       }
       setVtChecking(true);
@@ -284,7 +320,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         setVtChecking(false);
       }
     },
-    [bridge, vtApiKey],
+    [bridge, scanConfig.use_virustotal, vtApiKey],
   );
 
   const handleScanSingleFile = useCallback(
@@ -298,8 +334,8 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         const largeBrowserThreshold = 128 * 1024 * 1024;
         const result =
           bridge.mode === "browser" && file.size > largeBrowserThreshold
-            ? await bridge.scanLargeBrowserFile(file)
-            : await bridge.scanBytes(file.name, new Uint8Array(await file.arrayBuffer()));
+            ? await bridge.scanLargeBrowserFile(file, scanConfig)
+            : await bridge.scanBytes(file.name, new Uint8Array(await file.arrayBuffer()), scanConfig);
         setReport(result);
         triggerPulse();
         void maybeAutoFetchVirusTotal(result, null);
@@ -309,7 +345,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         setScanning(false);
       }
     },
-    [bridge, maybeAutoFetchVirusTotal, triggerPulse],
+    [bridge, maybeAutoFetchVirusTotal, scanConfig, triggerPulse],
   );
 
   const handleScanPath = useCallback(
@@ -323,7 +359,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       setVtReview(null);
       setLastScannedUrl(null);
       try {
-        const result = await bridge.scanPath(cleaned);
+        const result = await bridge.scanPath(cleaned, scanConfig);
         setReport(result);
         setLastScannedDiskPath(cleaned);
         triggerPulse();
@@ -334,7 +370,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         setScanning(false);
       }
     },
-    [bridge, maybeAutoFetchVirusTotal, triggerPulse],
+    [bridge, maybeAutoFetchVirusTotal, scanConfig, triggerPulse],
   );
 
   const handleScanFolderFiles = useCallback(
@@ -354,7 +390,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
           const buf = new Uint8Array(await file.arrayBuffer());
           entries.push({ path, data: Array.from(buf) });
         }
-        const result = await bridge.scanTree(folderName, entries);
+        const result = await bridge.scanTree(folderName, entries, scanConfig);
         setReport(result);
         triggerPulse();
       } catch (err) {
@@ -363,7 +399,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         setScanning(false);
       }
     },
-    [bridge, triggerPulse],
+    [bridge, scanConfig, triggerPulse],
   );
 
   const handleSubmitOmnibar = useCallback(async (): Promise<void> => {
@@ -383,7 +419,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         let result: ScanReport;
         if (gh) {
           const fetched = await fetchPublicGitHubRepo(raw, (msg) => setStatusNote(msg));
-          result = await bridge.scanTree(fetched.rootName, fetched.entries);
+          result = await bridge.scanTree(fetched.rootName, fetched.entries, scanConfig);
           if (fetched.truncatedNote && !result.truncated_reason) {
             result.truncated_reason = fetched.truncatedNote;
           }
@@ -403,7 +439,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
     }
 
     await handleScanPath(raw);
-  }, [bridge, handleScanPath, maybeAutoFetchVirusTotal, omnibarValue, triggerPulse]);
+  }, [bridge, handleScanPath, maybeAutoFetchVirusTotal, omnibarValue, scanConfig, triggerPulse]);
 
   const handlePickDesktopTarget = useCallback(async (): Promise<void> => {
     setErrorText(null);
@@ -419,7 +455,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       setScanningProgramPath(app.executable_path);
       setErrorText(null);
       try {
-        const res = await bridge.scanPath(app.executable_path);
+        const res = await bridge.scanPath(app.executable_path, scanConfig);
         setProgramResults((prev) => ({ ...prev, [app.executable_path]: res }));
         if (vtApiKey.trim() && res.sha256) {
           const vt = await bridge.checkVirusTotal(res.sha256, vtApiKey);
@@ -432,7 +468,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         setScanningProgramPath(null);
       }
     },
-    [bridge, triggerPulse, vtApiKey],
+    [bridge, scanConfig, triggerPulse, vtApiKey],
   );
 
   const handleScanProgramBatch = useCallback(
@@ -452,7 +488,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         setScanningProgramPath(app.executable_path);
         setBatchProgress({ done: completed, total: apps.length, active: true, currentName: app.name });
         try {
-          const res = await bridge.scanPath(app.executable_path);
+          const res = await bridge.scanPath(app.executable_path, scanConfig);
           setProgramResults((prev) => ({ ...prev, [app.executable_path]: res }));
           if (useVt && res.sha256) {
             const vt = await bridge.checkVirusTotal(res.sha256, vtApiKey);
@@ -486,7 +522,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       setBatchProgress({ done: completed, total: apps.length, active: false, currentName: "" });
       triggerPulse();
     },
-    [bridge, triggerPulse, vtApiKey],
+    [bridge, scanConfig, triggerPulse, vtApiKey],
   );
 
   const handleCheckVirusTotal = async (submitIfMissing: boolean = false): Promise<void> => {
@@ -513,7 +549,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
     setErrorText(null);
     try {
       await bridge.saveVtApiKey(vtApiKey);
-      setStatusNote("Saved VirusTotal API key locally.");
+      setStatusNote("Saved VirusTotal API key on this PC.");
       triggerPulse();
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : String(err));
@@ -542,42 +578,42 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       id: "check",
       testId: "nav.check",
       label: UI_STRINGS.tabs.check,
-      tip: "Scan files, shortcuts, URLs, folders, or installed programs",
+      tip: "Check files, shortcuts, links, folders, or installed apps",
       Icon: ShieldCheck,
     },
     {
       id: "network",
       testId: "nav.network",
       label: UI_STRINGS.tabs.network,
-      tip: "Inspect Windows Firewall rules and manage permanent or temporary blocks and allows",
+      tip: "Block or temporarily allow apps from going online",
       Icon: Network,
     },
     {
       id: "admin",
       testId: "nav.admin",
       label: UI_STRINGS.tabs.admin,
-      tip: "Revoke, temporarily revoke, or temporarily grant Admin rights",
+      tip: "Control which apps and background tasks have Admin rights",
       Icon: UserCheck,
     },
     {
       id: "sandbox",
       testId: "nav.sandbox",
       label: UI_STRINGS.tabs.sandbox,
-      tip: "Launch apps inside sandboxes and configure always-sandbox wrappers",
+      tip: "Run apps safely inside a restricted sandbox bubble",
       Icon: Box,
     },
     {
       id: "quarantine",
       testId: "nav.quarantine",
       label: UI_STRINGS.tabs.quarantine,
-      tip: "Scan Downloads folder and manage quarantined files",
+      tip: "Lock risky files inside Safe Vault so they cannot run",
       Icon: Archive,
     },
   ];
 
   return (
     <div className="min-h-screen bg-[var(--ui-bg)] text-[var(--ui-text)] md:flex">
-      <aside className="flex flex-col justify-between border-b border-[var(--ui-border)] bg-[var(--ui-sidebar)] p-4 md:sticky md:top-0 md:h-screen md:w-60 md:shrink-0 md:border-r md:border-b-0">
+      <aside className="flex flex-col justify-between border-b border-[var(--ui-border)] bg-[var(--ui-sidebar)] p-4 md:sticky md:top-0 md:h-screen md:w-64 md:shrink-0 md:border-r md:border-b-0">
         <div className="space-y-5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -596,7 +632,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
             </div>
           </div>
 
-          <nav className="flex flex-wrap gap-1.5 md:flex-col" aria-label="Primary controls">
+          <nav className="flex flex-wrap gap-1.5 md:flex-col" aria-label="Main sections">
             <button
               type="button"
               data-testid="nav.check"
@@ -678,14 +714,29 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         <div className="mt-4 space-y-2 border-t border-[var(--ui-border)] pt-4">
           {bridge.mode === "desktop" && (
             <div className="rounded-xl bg-[var(--ui-surface-2)] px-3 py-2 text-xs text-[var(--ui-muted)] ui-selectable-text">
-              <div>Firewall blocks: {activeBlockedCount}</div>
-              <div>
-                Rights: {adminSnap?.is_app_elevated ? "Administrator" : "Standard (UAC auto)"}
-              </div>
+              <div>Blocked apps online: {activeBlockedCount}</div>
+              <div>Admin mode: {sessionUnlocked ? "Unlocked for session" : "Prompts when needed"}</div>
             </div>
           )}
 
           <div className="flex flex-col gap-2">
+            {bridge.mode === "desktop" && !sessionUnlocked && (
+              <button
+                type="button"
+                data-testid="sidebar.unlock_admin"
+                title={UI_STRINGS.tooltips.sessionUnlock}
+                onClick={(): void => {
+                  void handleUnlockSession().catch((err: unknown) =>
+                    setErrorText(err instanceof Error ? err.message : String(err)),
+                  );
+                }}
+                className="w-full justify-start whitespace-nowrap"
+              >
+                <Unlock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Unlock Admin once</span>
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="theme.toggle"
@@ -722,7 +773,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                 onClick={(): void => {
                   void bridge
                     .undoAll()
-                    .then((cleared) => setStatusNote(`Cleared ${cleared} active VibeGuard rule(s).`))
+                    .then((cleared) => setStatusNote(`Turned off ${cleared} active VibeGuard rule(s).`))
                     .catch((err: unknown) =>
                       setErrorText(err instanceof Error ? err.message : String(err)),
                     );
@@ -730,7 +781,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                 className="w-full justify-start whitespace-nowrap"
               >
                 <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Undo all rules</span>
+                <span>Undo all changes</span>
               </button>
             )}
           </div>
@@ -787,6 +838,9 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                   void refreshInstalledApps();
                 }
               }}
+              scanConfig={scanConfig}
+              onChangeScanConfig={setScanConfig}
+              externalTools={externalTools}
               dragging={dragging}
               scanning={scanning}
               report={report}
@@ -827,7 +881,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               onOpenDownloadsModal={(): void => setDownloadsModalOpen(true)}
               onSendToSandbox={(exePath, appName): void => {
                 setSandboxExe(exePath);
-                setSandboxAppName(appName);
+                setSandboxGroupName(appName);
                 setActiveTab("sandbox");
               }}
               onSendToNetwork={(exePath): void => {
@@ -836,10 +890,10 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               }}
               onQuarantineReport={(exePath, reason): void =>
                 setPendingConfirm({
-                  label: `Move ${exePath} into non-executable encrypted quarantine storage?`,
+                  label: `Lock ${exePath} safely inside Safe Vault so it cannot run?`,
                   run: async (): Promise<void> => {
                     const rec = await bridge.quarantineFile(exePath, reason);
-                    setStatusNote(`Quarantined to ${rec.vault_path}`);
+                    setStatusNote(`Locked inside Safe Vault (${rec.vault_path}).`);
                   },
                 })
               }
@@ -888,31 +942,46 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               onChangeAppPath={setNetAppPath}
               medium={netMedium}
               onChangeMedium={setNetMedium}
-              durationSecs={netDurationSecs}
-              onChangeDurationSecs={setNetDurationSecs}
               installedApps={installedApps}
               rules={netRules}
+              sessionUnlocked={sessionUnlocked}
+              onUnlockSession={handleUnlockSession}
               onBrowseExe={async (): Promise<void> => {
                 const picked = await bridge.pickExecutable();
                 if (picked) {
                   setNetAppPath(picked);
                 }
               }}
-              onApplyBlock={async (secs): Promise<void> => {
+              onApplyCombined={async (appPaths, netAction, adminAction, durationSecs): Promise<void> => {
                 setErrorText(null);
-                const msg = await bridge.applyNetworkBlock(
-                  `rule-${Date.now()}`,
-                  netAppPath,
+                const msg = await bridge.applyCombinedAppAccess(
+                  appPaths,
+                  netAction,
                   netMedium,
-                  secs,
+                  adminAction,
+                  durationSecs,
                 );
+                setStatusNote(msg);
+                await refreshNetworkRules();
+                await refreshAdminSnapshot();
+                triggerPulse();
+              }}
+              onApplyBlockBatch={async (appPaths, secs): Promise<void> => {
+                setErrorText(null);
+                const msg =
+                  appPaths.length === 1
+                    ? await bridge.applyNetworkBlock(`rule-${Date.now()}`, appPaths[0], netMedium, secs)
+                    : await bridge.applyNetworkBlockBatch(appPaths, netMedium, secs);
                 setStatusNote(msg);
                 await refreshNetworkRules();
                 triggerPulse();
               }}
-              onApplyTempAllow={async (secs): Promise<void> => {
+              onApplyTempAllowBatch={async (appPaths, secs): Promise<void> => {
                 setErrorText(null);
-                const msg = await bridge.applyTempAllow(`allow-${Date.now()}`, netAppPath, secs);
+                const msg =
+                  appPaths.length === 1
+                    ? await bridge.applyTempAllow(`allow-${Date.now()}`, appPaths[0], secs)
+                    : await bridge.applyTempAllowBatch(appPaths, secs);
                 setStatusNote(msg);
                 await refreshNetworkRules();
                 triggerPulse();
@@ -920,6 +989,12 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               onToggleRule={async (ruleName, enable): Promise<void> => {
                 setErrorText(null);
                 const msg = await bridge.toggleOsFirewallRule(ruleName, enable);
+                setStatusNote(msg);
+                await refreshNetworkRules();
+              }}
+              onBatchMutateRules={async (ruleNames, mode): Promise<void> => {
+                setErrorText(null);
+                const msg = await bridge.batchMutateOsFirewallRules(ruleNames, mode);
                 setStatusNote(msg);
                 await refreshNetworkRules();
               }}
@@ -932,7 +1007,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               onRefreshRules={refreshNetworkRules}
               onPanicLockdown={(): void =>
                 setPendingConfirm({
-                  label: "Block all non-loopback outbound traffic across OS firewall profiles?",
+                  label: "Block all internet traffic across your computer right now?",
                   run: async (): Promise<void> => {
                     const msg = await bridge.setPanicLockdown(true);
                     setStatusNote(msg);
@@ -952,11 +1027,10 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
             <AdminRightsPanel
               snapshot={adminSnap}
               installedApps={installedApps}
+              sessionUnlocked={sessionUnlocked}
               onRefresh={refreshAdminSnapshot}
-              onRequestElevation={async (): Promise<void> => {
-                await bridge.requestAppElevation();
-                setStatusNote("Opened elevated VibeGuard window via UAC.");
-              }}
+              onUnlockSession={handleUnlockSession}
+              onLockSession={handleLockSession}
               onBrowseExecutable={(): Promise<string | null> => bridge.pickExecutable()}
               onRevokeHolder={async (holder: AdminHolderEntry, durationSecs): Promise<void> => {
                 setErrorText(null);
@@ -968,6 +1042,12 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                   holder.pid,
                   durationSecs,
                 );
+                setStatusNote(msg);
+                await refreshAdminSnapshot();
+              }}
+              onRevokeBatch={async (items: BatchAdminRevokeItem[], durationSecs): Promise<void> => {
+                setErrorText(null);
+                const msg = await bridge.revokeAdminBatch(items, durationSecs);
                 setStatusNote(msg);
                 await refreshAdminSnapshot();
               }}
@@ -989,22 +1069,46 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                 setStatusNote(msg);
                 await refreshAdminSnapshot();
               }}
+              onGrantBatch={async (exePaths, durationSecs): Promise<void> => {
+                setErrorText(null);
+                const msg = await bridge.grantAdminBatch(exePaths, durationSecs);
+                setStatusNote(msg);
+                await refreshAdminSnapshot();
+              }}
+              onCombinedGrantAndNet={async (
+                exePaths,
+                netAction,
+                adminAction,
+                durationSecs,
+              ): Promise<void> => {
+                setErrorText(null);
+                const msg = await bridge.applyCombinedAppAccess(
+                  exePaths,
+                  netAction,
+                  netMedium,
+                  adminAction,
+                  durationSecs,
+                );
+                setStatusNote(msg);
+                await refreshAdminSnapshot();
+                await refreshNetworkRules();
+              }}
               onFreezePid={async (pid, name): Promise<void> => {
                 setPendingConfirm({
-                  label: `Suspend elevated process ${name} (PID ${pid})?`,
+                  label: `Pause running program ${name}?`,
                   run: async (): Promise<void> => {
                     await bridge.mutateGroup("freeze", [pid]);
-                    setStatusNote(`Suspended PID ${pid}.`);
+                    setStatusNote(`Paused ${name}.`);
                     await refreshAdminSnapshot();
                   },
                 });
               }}
               onStopPid={async (pid, name): Promise<void> => {
                 setPendingConfirm({
-                  label: `Terminate elevated process ${name} (PID ${pid})?`,
+                  label: `Close running program ${name}?`,
                   run: async (): Promise<void> => {
                     await bridge.mutateGroup("stop", [pid]);
-                    setStatusNote(`Terminated PID ${pid}.`);
+                    setStatusNote(`Closed ${name}.`);
                     await refreshAdminSnapshot();
                   },
                 });
@@ -1019,14 +1123,22 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               sandboxApps={sandboxApps}
               sandboxExe={sandboxExe}
               onChangeExe={setSandboxExe}
-              sandboxAppName={sandboxAppName}
-              onChangeAppName={setSandboxAppName}
+              sandboxGroupName={sandboxGroupName}
+              onChangeGroupName={setSandboxGroupName}
               sandboxPreset={sandboxPreset}
               onChangePreset={setSandboxPreset}
               allowNet={sandboxAllowNet}
               onChangeAllowNet={setSandboxAllowNet}
+              allowCameraMic={sandboxAllowCameraMic}
+              onChangeAllowCameraMic={setSandboxAllowCameraMic}
+              allowClipboard={sandboxAllowClipboard}
+              onChangeAllowClipboard={setSandboxAllowClipboard}
               allowChild={sandboxAllowChild}
               onChangeAllowChild={setSandboxAllowChild}
+              allowDevices={sandboxAllowDevices}
+              onChangeAllowDevices={setSandboxAllowDevices}
+              sharedFolder={sandboxSharedFolder}
+              onChangeSharedFolder={setSandboxSharedFolder}
               createShortcut={sandboxCreateShortcut}
               onChangeCreateShortcut={setSandboxCreateShortcut}
               tryIfeo={sandboxTryIfeo}
@@ -1041,46 +1153,57 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                   setSandboxExe(picked);
                   const parts = picked.split(/[/\\]/);
                   const stem = (parts[parts.length - 1] || "App").replace(/\.[^.]+$/, "");
-                  if (!sandboxAppName.trim()) {
-                    setSandboxAppName(stem);
+                  if (!sandboxGroupName.trim()) {
+                    setSandboxGroupName(stem);
                   }
                 }
               }}
               onLaunchOnce={async (): Promise<void> => {
                 setErrorText(null);
-                const pid = await bridge.launchSandboxed(sandboxExe, sandboxPreset, sandboxAllowNet);
-                setStatusNote(`Launched sandboxed process PID ${pid}`);
+                const target = sandboxExe.trim();
+                const pid = await bridge.launchSandboxed(target, sandboxPreset, sandboxAllowNet, {
+                  allowCameraMic: sandboxAllowCameraMic,
+                  allowClipboard: sandboxAllowClipboard,
+                  allowChildProcesses: sandboxAllowChild,
+                  allowDevices: sandboxAllowDevices,
+                  memoryLimitMb: sandboxMemoryMb,
+                  timeLimitSecs: sandboxTimeLimitSecs > 0 ? sandboxTimeLimitSecs : 0,
+                  sharedFolder: sandboxSharedFolder.trim() || null,
+                });
+                setStatusNote(`Started inside VibeGuard safety sandbox (PID ${pid}).`);
                 triggerPulse();
               }}
-              onSaveRule={async (): Promise<void> => {
+              onSaveGroup={async (targets): Promise<void> => {
                 setErrorText(null);
-                const res = await bridge.saveSandboxApp({
-                  id: `app-${Date.now()}`,
-                  app_name: sandboxAppName.trim(),
-                  executable_path: sandboxExe.trim(),
+                const groupLabel =
+                  sandboxGroupName.trim() || (targets.length === 1 ? targets[0].app_name : "My Sandboxed Apps");
+                const note = await bridge.saveSandboxGroup({
+                  group_name: groupLabel,
+                  targets,
                   preset: sandboxPreset,
                   allow_network: sandboxAllowNet,
-                  allow_camera_mic: false,
-                  allow_clipboard: sandboxPreset === "browser_document",
+                  allow_camera_mic: sandboxAllowCameraMic,
+                  allow_clipboard: sandboxAllowClipboard,
                   allow_child_processes: sandboxAllowChild,
+                  allow_devices: sandboxAllowDevices,
                   memory_limit_mb: sandboxMemoryMb,
                   time_limit_secs: sandboxTimeLimitSecs > 0 ? sandboxTimeLimitSecs : null,
-                  shared_folder: null,
+                  shared_folder: sandboxSharedFolder.trim() || null,
                   create_desktop_shortcut: sandboxCreateShortcut,
                   try_ifeo_intercept: sandboxTryIfeo,
                 });
-                setStatusNote(res.status_note);
+                setStatusNote(note);
                 setSandboxApps(await bridge.listSandboxApps());
                 triggerPulse();
               }}
               onLaunchRule={async (rule): Promise<void> => {
                 const pid = await bridge.launchSandboxApp(rule.id);
-                setStatusNote(`Launched ${rule.app_name} inside sandbox wrapper (PID ${pid}).`);
+                setStatusNote(`Opened ${rule.app_name} inside safety sandbox (PID ${pid}).`);
               }}
               onRemoveRule={async (rule): Promise<void> => {
                 await bridge.removeSandboxApp(rule.id);
                 setSandboxApps(await bridge.listSandboxApps());
-                setStatusNote(`Removed always-sandbox wrapper for ${rule.app_name}.`);
+                setStatusNote(`Removed sandbox wrapper for ${rule.app_name}.`);
               }}
             />
           )}
@@ -1097,14 +1220,14 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                 }
               }}
               onQuarantineFile={async (): Promise<void> => {
-                const rec = await bridge.quarantineFile(quarantineInputPath.trim(), "Manual quarantine");
-                setStatusNote(`Quarantined ${rec.original_path}.`);
+                const rec = await bridge.quarantineFile(quarantineInputPath.trim(), "Locked from Safe Vault");
+                setStatusNote(`Locked ${rec.original_path} inside Safe Vault.`);
                 setQuarantineInputPath("");
                 await refreshQuarantine();
               }}
               onRestoreItem={async (id): Promise<void> => {
                 const dest = await bridge.restoreQuarantine(id);
-                setStatusNote(`Restored quarantined file to ${dest}.`);
+                setStatusNote(`Restored file back to ${dest}.`);
                 await refreshQuarantine();
               }}
               onScanDownloads={(dir): void => {

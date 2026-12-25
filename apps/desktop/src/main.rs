@@ -6,30 +6,35 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use vibeguard_core::Scanner;
-use vibeguard_core::types::{EngineProfile, ScanLimits, ScanReport, Verdict, VirtualEntry};
+use vibeguard_core::types::{EngineProfile, ScanLimits, ScanReport, ScanToolConfig, Verdict, VirtualEntry};
 use vibeguard_platform::admin_ctrl::{
     AdminHolderEntry, current_elevation_status, discover_admin_holders, grant_admin_privilege,
-    list_startup_entries, restore_admin_privilege, revoke_admin_privilege,
-    running_elevation_remediation,
+    grant_admin_privilege_batch, list_startup_entries, restore_admin_privilege,
+    revoke_admin_privilege, running_elevation_remediation,
 };
 use vibeguard_platform::elevation::{
-    open_external_url, relaunch_self_elevated, try_dispatch_privileged_op,
+    is_admin_session_active, lock_admin_session, open_external_url, relaunch_self_elevated,
+    try_dispatch_privileged_op, unlock_admin_session,
 };
+use vibeguard_platform::external_tools::{ExternalToolAvailability, detect_external_tools};
 use vibeguard_platform::network::{
-    SystemFirewallRule, apply_network_block, apply_temporary_allow_for_app, clear_network_block,
-    discover_system_firewall_rules, remove_os_firewall_rule, restore_disabled_block_rules,
-    set_os_firewall_rule_enabled, set_panic_lockdown,
+    SystemFirewallRule, apply_network_block, apply_network_block_batch,
+    apply_temporary_allow_batch, apply_temporary_allow_for_app, batch_mutate_os_firewall_rules,
+    clear_network_block, discover_system_firewall_rules, remove_os_firewall_rule,
+    restore_disabled_block_rules, set_os_firewall_rule_enabled, set_panic_lockdown,
 };
 use vibeguard_platform::process_ctrl::{
     GroupActionPreview, ProcessTreeNode, build_process_tree, mutate_process_group,
     preview_group_action,
 };
-use vibeguard_platform::resolve::{resolve_target_executable_string, scan_disk_target};
+use vibeguard_platform::resolve::{
+    resolve_target_executable_string, scan_disk_target_with_config,
+};
 use vibeguard_platform::sandbox::{
     InstalledAppCandidate, IsolationStrength, SandboxPolicy, create_sandbox_wrapper_and_shortcut,
     current_isolation_strength, discover_installed_apps, launch_app_rule_detached, launch_sandboxed,
     pick_executable_file, pick_scan_target_file, remove_sandbox_rule_artifacts,
-    set_windows_ifeo_debugger, try_dispatch_sandbox_cli,
+    set_windows_ifeo_batch, set_windows_ifeo_debugger, try_dispatch_sandbox_cli,
 };
 use vibeguard_platform::virustotal::{
     VirusTotalReview, lookup_virustotal_hash, lookup_virustotal_url,
@@ -54,6 +59,7 @@ struct ProcessSnapshot {
 #[derive(Serialize)]
 struct AdminSnapshot {
     is_app_elevated: bool,
+    session_unlocked: bool,
     holders: Vec<AdminHolderEntry>,
     startup: Vec<StartupEntry>,
     remediation_note: String,
@@ -87,6 +93,8 @@ struct SavedSandboxAppResult {
 #[derive(serde::Deserialize)]
 struct SaveSandboxAppInput {
     id: String,
+    #[serde(default)]
+    group_name: String,
     app_name: String,
     executable_path: String,
     preset: String,
@@ -94,11 +102,44 @@ struct SaveSandboxAppInput {
     allow_camera_mic: bool,
     allow_clipboard: bool,
     allow_child_processes: bool,
+    #[serde(default)]
+    allow_devices: bool,
     memory_limit_mb: u64,
     time_limit_secs: Option<u64>,
     shared_folder: Option<String>,
     create_desktop_shortcut: bool,
     try_ifeo_intercept: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct SandboxTargetEntry {
+    app_name: String,
+    executable_path: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SaveSandboxGroupInput {
+    group_name: String,
+    targets: Vec<SandboxTargetEntry>,
+    preset: String,
+    allow_network: bool,
+    allow_camera_mic: bool,
+    allow_clipboard: bool,
+    allow_child_processes: bool,
+    allow_devices: bool,
+    memory_limit_mb: u64,
+    time_limit_secs: Option<u64>,
+    shared_folder: Option<String>,
+    create_desktop_shortcut: bool,
+    try_ifeo_intercept: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct BatchAdminRevokeItem {
+    kind: String,
+    scope: String,
+    target: String,
+    pid: Option<u32>,
 }
 
 fn now_unix_secs() -> i64 {
@@ -124,19 +165,24 @@ fn resolve_saved_vt_key(api_key: Option<String>) -> Option<String> {
 }
 
 #[tauri::command]
-fn scan_bytes_ipc(name: String, bytes: Vec<u8>, path_hint: Option<String>) -> Result<ScanReport, String> {
+fn scan_bytes_ipc(
+    name: String,
+    bytes: Vec<u8>,
+    path_hint: Option<String>,
+    config: Option<ScanToolConfig>,
+) -> Result<ScanReport, String> {
     let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default())?;
     let origin = path_hint
         .as_deref()
         .and_then(|raw| read_download_origin(std::path::Path::new(raw)));
-    Ok(scanner.scan_bytes(&name, &bytes, origin, &[]))
+    Ok(scanner.scan_bytes_with_config(&name, &bytes, origin, &[], &config.unwrap_or_default()))
 }
 
 #[tauri::command]
-async fn scan_path_ipc(path: String) -> Result<ScanReport, String> {
+async fn scan_path_ipc(path: String, config: Option<ScanToolConfig>) -> Result<ScanReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default())?;
-        scan_disk_target(&scanner, std::path::Path::new(&path))
+        scan_disk_target_with_config(&scanner, std::path::Path::new(&path), &config.unwrap_or_default())
     })
     .await
     .map_err(|err| format!("Scan task aborted: {err}"))?
@@ -149,7 +195,11 @@ fn scan_url_ipc(url: String) -> Result<ScanReport, String> {
 }
 
 #[tauri::command]
-fn scan_tree_ipc(root_name: String, entries: Vec<JsVirtualFile>) -> Result<ScanReport, String> {
+fn scan_tree_ipc(
+    root_name: String,
+    entries: Vec<JsVirtualFile>,
+    config: Option<ScanToolConfig>,
+) -> Result<ScanReport, String> {
     let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default())?;
     let converted: Vec<VirtualEntry> = entries
         .into_iter()
@@ -158,7 +208,19 @@ fn scan_tree_ipc(root_name: String, entries: Vec<JsVirtualFile>) -> Result<ScanR
             data: item.data,
         })
         .collect();
-    Ok(scanner.scan_virtual_tree(&root_name, &converted, None))
+    Ok(scanner.scan_virtual_tree_with_config(
+        &root_name,
+        &converted,
+        None,
+        &config.unwrap_or_default(),
+    ))
+}
+
+#[tauri::command]
+async fn get_external_tools_ipc() -> Vec<ExternalToolAvailability> {
+    tauri::async_runtime::spawn_blocking(detect_external_tools)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -490,22 +552,31 @@ fn save_sandbox_app_ipc(input: SaveSandboxAppInput) -> Result<SavedSandboxAppRes
     }
     let store = open_policy_store()?;
 
+    let fallback_name = std::path::Path::new(&input.executable_path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "App".to_string());
+    let app_name = if input.app_name.trim().is_empty() {
+        fallback_name
+    } else {
+        input.app_name.trim().to_string()
+    };
+
     let mut rule = SandboxAppRule {
         id: input.id,
-        app_name: if input.app_name.trim().is_empty() {
-            std::path::Path::new(&input.executable_path)
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "App".to_string())
+        group_name: if input.group_name.trim().is_empty() {
+            app_name.clone()
         } else {
-            input.app_name.trim().to_string()
+            input.group_name.trim().to_string()
         },
+        app_name,
         executable_path: input.executable_path.trim().to_string(),
         preset: input.preset,
         allow_network: input.allow_network,
         allow_camera_mic: input.allow_camera_mic,
         allow_clipboard: input.allow_clipboard,
         allow_child_processes: input.allow_child_processes,
+        allow_devices: input.allow_devices,
         memory_limit_mb: input.memory_limit_mb.max(64),
         time_limit_secs: input.time_limit_secs,
         shared_folder: input.shared_folder,
@@ -517,8 +588,8 @@ fn save_sandbox_app_ipc(input: SaveSandboxAppInput) -> Result<SavedSandboxAppRes
 
     create_sandbox_wrapper_and_shortcut(&mut rule, input.create_desktop_shortcut)?;
     let mut notes = vec![format!(
-        "Wrapper created at {}",
-        rule.wrapper_path.as_deref().unwrap_or("local state")
+        "Wrapper ready for {}",
+        rule.app_name
     )];
 
     if input.try_ifeo_intercept {
@@ -536,6 +607,88 @@ fn save_sandbox_app_ipc(input: SaveSandboxAppInput) -> Result<SavedSandboxAppRes
         rule,
         status_note: notes.join(" "),
     })
+}
+
+#[tauri::command]
+async fn save_sandbox_group_ipc(input: SaveSandboxGroupInput) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if input.targets.is_empty() {
+            return Err("Add at least one program to this sandbox rule.".to_string());
+        }
+        let store = open_policy_store()?;
+        let base_ts = now_unix_secs();
+        let group_label = if input.group_name.trim().is_empty() {
+            "Sandbox Rule Group".to_string()
+        } else {
+            input.group_name.trim().to_string()
+        };
+
+        let mut created_rules = Vec::with_capacity(input.targets.len());
+        let mut ifeo_pairs = Vec::new();
+        for (idx, item) in input.targets.into_iter().enumerate() {
+            let exe = resolve_target_executable_string(&item.executable_path);
+            if exe.trim().is_empty() {
+                continue;
+            }
+            let app_name = if item.app_name.trim().is_empty() {
+                std::path::Path::new(&exe)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("App{}", idx + 1))
+            } else {
+                item.app_name.trim().to_string()
+            };
+            let id = format!("sbx-{base_ts}-{idx}");
+            let mut rule = SandboxAppRule {
+                id: id.clone(),
+                group_name: group_label.clone(),
+                app_name,
+                executable_path: exe.clone(),
+                preset: input.preset.clone(),
+                allow_network: input.allow_network,
+                allow_camera_mic: input.allow_camera_mic,
+                allow_clipboard: input.allow_clipboard,
+                allow_child_processes: input.allow_child_processes,
+                allow_devices: input.allow_devices,
+                memory_limit_mb: input.memory_limit_mb.max(64),
+                time_limit_secs: input.time_limit_secs,
+                shared_folder: input.shared_folder.clone(),
+                wrapper_path: None,
+                desktop_shortcut_path: None,
+                ifeo_intercept_enabled: false,
+                enabled: true,
+            };
+            create_sandbox_wrapper_and_shortcut(&mut rule, input.create_desktop_shortcut)?;
+            if input.try_ifeo_intercept {
+                ifeo_pairs.push((exe, id));
+            }
+            created_rules.push(rule);
+        }
+
+        let mut note = format!(
+            "Saved sandbox rule '{group_label}' for {} program(s).",
+            created_rules.len()
+        );
+        if input.try_ifeo_intercept && !ifeo_pairs.is_empty() {
+            match set_windows_ifeo_batch(&ifeo_pairs, true) {
+                Ok(msg) => {
+                    for rule in &mut created_rules {
+                        rule.ifeo_intercept_enabled = true;
+                    }
+                    note = format!("{note} {msg}");
+                }
+                Err(err) => {
+                    note = format!("{note} Note: Permanent native-EXE intercept skipped ({err}).");
+                }
+            }
+        }
+        for rule in &created_rules {
+            store.upsert_sandbox_app(rule)?;
+        }
+        Ok(note)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -622,6 +775,7 @@ async fn get_admin_snapshot_ipc() -> AdminSnapshot {
         let sample_pid = processes.iter().find(|p| p.is_elevated).map(|p| p.pid).unwrap_or(0);
         AdminSnapshot {
             is_app_elevated: current_elevation_status(),
+            session_unlocked: is_admin_session_active(),
             holders,
             startup,
             remediation_note: running_elevation_remediation(sample_pid),
@@ -630,6 +784,7 @@ async fn get_admin_snapshot_ipc() -> AdminSnapshot {
     .await
     .unwrap_or_else(|_| AdminSnapshot {
         is_app_elevated: current_elevation_status(),
+        session_unlocked: is_admin_session_active(),
         holders: Vec::new(),
         startup: Vec::new(),
         remediation_note: running_elevation_remediation(0),
@@ -753,6 +908,369 @@ async fn grant_admin_temp_ipc(
 }
 
 #[tauri::command]
+fn get_admin_session_status_ipc() -> bool {
+    is_admin_session_active()
+}
+
+#[tauri::command]
+async fn unlock_admin_session_ipc() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(unlock_admin_session)
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+fn lock_admin_session_ipc() {
+    lock_admin_session();
+}
+
+#[tauri::command]
+async fn apply_network_block_batch_ipc(
+    app_paths: Vec<String>,
+    medium: NetworkMedium,
+    duration_secs: Option<u64>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if app_paths.is_empty() {
+            return Err("Select at least one program first.".to_string());
+        }
+        let now = now_unix_secs();
+        let mut entries = Vec::with_capacity(app_paths.len());
+        for (idx, path) in app_paths.iter().enumerate() {
+            let resolved = resolve_target_executable_string(path);
+            let rule_id = format!("rule-{now}-{idx}");
+            entries.push((rule_id, resolved, medium));
+        }
+        let msg = apply_network_block_batch(&entries)?;
+        let expires_at_unix = duration_secs.map(|s| now_unix_secs().saturating_add(s as i64));
+        let store = open_policy_store()?;
+        let mut rule_ids = Vec::new();
+        for (rule_id, resolved, med) in &entries {
+            store.upsert_rule(&TimedRuleRecord {
+                id: rule_id.clone(),
+                kind: "network".to_string(),
+                target: resolved.clone(),
+                action: "block".to_string(),
+                medium: *med,
+                expires_at_unix,
+                active: true,
+                note: msg.clone(),
+            })?;
+            rule_ids.push(rule_id.clone());
+        }
+        if let Some(secs) = duration_secs {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                for rid in rule_ids {
+                    let _ = clear_network_block(&rid);
+                    if let Ok(bg_store) = open_policy_store()
+                        && let Ok(rules) = bg_store.list_rules_by_kind("network")
+                        && let Some(mut item) = rules.into_iter().find(|r| r.id == rid)
+                    {
+                        item.active = false;
+                        let _ = bg_store.upsert_rule(&item);
+                    }
+                }
+            });
+        }
+        Ok(msg)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn apply_temp_allow_batch_ipc(
+    app_paths: Vec<String>,
+    duration_secs: Option<u64>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if app_paths.is_empty() {
+            return Err("Select at least one program first.".to_string());
+        }
+        let paused = apply_temporary_allow_batch(&app_paths)?;
+        if paused.is_empty() {
+            return Err("None of the selected apps had active Windows Firewall block rules to pause.".to_string());
+        }
+        let store = open_policy_store()?;
+        let now = now_unix_secs();
+        let expires_at_unix = duration_secs.map(|s| now.saturating_add(s as i64));
+        let mut scheduled = Vec::new();
+        for (idx, (target, rule_names)) in paused.iter().enumerate() {
+            let rule_id = format!("allow-{now}-{idx}");
+            let encoded = serde_json::to_string(rule_names).unwrap_or_default();
+            store.upsert_rule(&TimedRuleRecord {
+                id: rule_id.clone(),
+                kind: "network_temp_allow".to_string(),
+                target: target.clone(),
+                action: "allow".to_string(),
+                medium: NetworkMedium::All,
+                expires_at_unix,
+                active: true,
+                note: encoded,
+            })?;
+            scheduled.push((rule_id, rule_names.clone()));
+        }
+        if let Some(secs) = duration_secs {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                for (rid, names) in scheduled {
+                    let _ = restore_disabled_block_rules(&names);
+                    if let Ok(bg_store) = open_policy_store()
+                        && let Ok(rules) = bg_store.list_rules_by_kind("network_temp_allow")
+                        && let Some(mut item) = rules.into_iter().find(|r| r.id == rid)
+                    {
+                        item.active = false;
+                        let _ = bg_store.upsert_rule(&item);
+                    }
+                }
+            });
+        }
+        Ok(format!(
+            "Temporarily allowed {} blocked program(s).",
+            paused.len()
+        ))
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn batch_mutate_os_firewall_rules_ipc(
+    rule_names: Vec<String>,
+    mode: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || batch_mutate_os_firewall_rules(&rule_names, &mode))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn revoke_admin_batch_ipc(
+    items: Vec<BatchAdminRevokeItem>,
+    duration_secs: Option<u64>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if items.is_empty() {
+            return Err("Select at least one admin item first.".to_string());
+        }
+        let store = open_policy_store()?;
+        let now = now_unix_secs();
+        let mut count = 0usize;
+        for (idx, item) in items.iter().enumerate() {
+            if revoke_admin_privilege(&item.kind, &item.scope, &item.target, item.pid).is_ok() {
+                count += 1;
+                if let Some(secs) = duration_secs
+                    && matches!(item.kind.as_str(), "elevation_layer" | "scheduled_task")
+                {
+                    let rid = format!("adm-rev-{now}-{idx}");
+                    let _ = store.upsert_rule(&TimedRuleRecord {
+                        id: rid.clone(),
+                        kind: "admin_revoke".to_string(),
+                        target: item.target.clone(),
+                        action: "revoke".to_string(),
+                        medium: NetworkMedium::All,
+                        expires_at_unix: Some(now.saturating_add(secs as i64)),
+                        active: true,
+                        note: format!("{}|{}", item.kind, item.scope),
+                    });
+                    let kind_c = item.kind.clone();
+                    let scope_c = item.scope.clone();
+                    let target_c = item.target.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(secs));
+                        let _ = restore_admin_privilege(&kind_c, &scope_c, &target_c);
+                        if let Ok(bg_store) = open_policy_store()
+                            && let Ok(rules) = bg_store.list_rules_by_kind("admin_revoke")
+                            && let Some(mut rec) = rules.into_iter().find(|r| r.id == rid)
+                        {
+                            rec.active = false;
+                            let _ = bg_store.upsert_rule(&rec);
+                        }
+                    });
+                }
+            }
+        }
+        Ok(format!("Updated admin rights on {count} item(s)."))
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn grant_admin_batch_ipc(
+    exe_paths: Vec<String>,
+    duration_secs: Option<u64>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if exe_paths.is_empty() {
+            return Err("Select at least one program first.".to_string());
+        }
+        let resolved_paths: Vec<String> = exe_paths
+            .iter()
+            .map(|p| resolve_target_executable_string(p))
+            .filter(|p| !p.trim().is_empty())
+            .collect();
+        let msg = grant_admin_privilege_batch(&resolved_paths)?;
+        let store = open_policy_store()?;
+        let now = now_unix_secs();
+        let mut scheduled = Vec::new();
+        for (idx, exe) in resolved_paths.iter().enumerate() {
+            let rid = format!("adm-grant-{now}-{idx}");
+            store.upsert_rule(&TimedRuleRecord {
+                id: rid.clone(),
+                kind: "admin_grant".to_string(),
+                target: exe.clone(),
+                action: "grant".to_string(),
+                medium: NetworkMedium::All,
+                expires_at_unix: duration_secs.map(|s| now.saturating_add(s as i64)),
+                active: true,
+                note: "elevation_layer|HKCU".to_string(),
+            })?;
+            scheduled.push((rid, exe.clone()));
+        }
+        if let Some(secs) = duration_secs {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                for (rid, exe) in scheduled {
+                    let _ = revoke_admin_privilege("elevation_layer", "HKCU", &exe, None);
+                    if let Ok(bg_store) = open_policy_store()
+                        && let Ok(rules) = bg_store.list_rules_by_kind("admin_grant")
+                        && let Some(mut rec) = rules.into_iter().find(|r| r.id == rid)
+                    {
+                        rec.active = false;
+                        let _ = bg_store.upsert_rule(&rec);
+                    }
+                }
+            });
+        }
+        Ok(msg)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn apply_combined_app_access_ipc(
+    app_paths: Vec<String>,
+    network_action: String,
+    medium: NetworkMedium,
+    admin_action: String,
+    duration_secs: Option<u64>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if app_paths.is_empty() {
+            return Err("Select at least one program first.".to_string());
+        }
+        let resolved: Vec<String> = app_paths
+            .iter()
+            .map(|p| resolve_target_executable_string(p))
+            .filter(|p| !p.trim().is_empty())
+            .collect();
+        let mut notes = Vec::new();
+        let now = now_unix_secs();
+        let store = open_policy_store()?;
+
+        if network_action == "block" {
+            let entries: Vec<(String, String, NetworkMedium)> = resolved
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (format!("comb-{now}-{i}"), p.clone(), medium))
+                .collect();
+            notes.push(apply_network_block_batch(&entries)?);
+            let mut rids = Vec::new();
+            for (rid, target, med) in entries {
+                let _ = store.upsert_rule(&TimedRuleRecord {
+                    id: rid.clone(),
+                    kind: "network".to_string(),
+                    target,
+                    action: "block".to_string(),
+                    medium: med,
+                    expires_at_unix: duration_secs.map(|s| now.saturating_add(s as i64)),
+                    active: true,
+                    note: "Combined rule".to_string(),
+                });
+                rids.push(rid);
+            }
+            if let Some(secs) = duration_secs {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(secs));
+                    for rid in rids {
+                        let _ = clear_network_block(&rid);
+                    }
+                });
+            }
+        } else if network_action == "allow" {
+            let paused = apply_temporary_allow_batch(&resolved)?;
+            if !paused.is_empty() {
+                let mut scheduled = Vec::new();
+                for (i, (target, names)) in paused.into_iter().enumerate() {
+                    let rid = format!("comb-allow-{now}-{i}");
+                    let _ = store.upsert_rule(&TimedRuleRecord {
+                        id: rid.clone(),
+                        kind: "network_temp_allow".to_string(),
+                        target,
+                        action: "allow".to_string(),
+                        medium: NetworkMedium::All,
+                        expires_at_unix: duration_secs.map(|s| now.saturating_add(s as i64)),
+                        active: true,
+                        note: serde_json::to_string(&names).unwrap_or_default(),
+                    });
+                    scheduled.push(names);
+                }
+                notes.push(format!("Temporarily allowed {} blocked app(s).", scheduled.len()));
+                if let Some(secs) = duration_secs {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(secs));
+                        for names in scheduled {
+                            let _ = restore_disabled_block_rules(&names);
+                        }
+                    });
+                }
+            } else {
+                notes.push("No active firewall blocks needed pausing for selected apps.".to_string());
+            }
+        }
+
+        if admin_action == "grant" {
+            notes.push(grant_admin_privilege_batch(&resolved)?);
+            let mut scheduled = Vec::new();
+            for (i, exe) in resolved.iter().enumerate() {
+                let rid = format!("comb-ag-{now}-{i}");
+                let _ = store.upsert_rule(&TimedRuleRecord {
+                    id: rid.clone(),
+                    kind: "admin_grant".to_string(),
+                    target: exe.clone(),
+                    action: "grant".to_string(),
+                    medium: NetworkMedium::All,
+                    expires_at_unix: duration_secs.map(|s| now.saturating_add(s as i64)),
+                    active: true,
+                    note: "elevation_layer|HKCU".to_string(),
+                });
+                scheduled.push(exe.clone());
+            }
+            if let Some(secs) = duration_secs {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(secs));
+                    for exe in scheduled {
+                        let _ = revoke_admin_privilege("elevation_layer", "HKCU", &exe, None);
+                    }
+                });
+            }
+        } else if admin_action == "revoke" {
+            for exe in &resolved {
+                let _ = revoke_admin_privilege("elevation_layer", "HKCU", exe, None);
+            }
+            notes.push(format!("Revoked Always-Admin flag on {} program(s).", resolved.len()));
+        }
+
+        Ok(notes.join(" "))
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 fn request_app_elevation_ipc() -> Result<(), String> {
     relaunch_self_elevated()
 }
@@ -770,14 +1288,45 @@ fn get_sandbox_info_ipc() -> SandboxInfo {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn launch_sandboxed_ipc(
     executable: String,
     args: Vec<String>,
     preset: SandboxPreset,
     allow_network: bool,
+    allow_camera_mic: Option<bool>,
+    allow_clipboard: Option<bool>,
+    allow_child_processes: Option<bool>,
+    allow_devices: Option<bool>,
+    memory_limit_mb: Option<u64>,
+    time_limit_secs: Option<u64>,
+    shared_folder: Option<String>,
 ) -> Result<u32, String> {
     let mut policy = SandboxPolicy::from_preset(preset);
     policy.allow_network = allow_network;
+    if let Some(v) = allow_camera_mic {
+        policy.allow_camera_mic = v;
+    }
+    if let Some(v) = allow_clipboard {
+        policy.allow_clipboard = v;
+    }
+    if let Some(v) = allow_child_processes {
+        policy.allow_child_processes = v;
+    }
+    if let Some(v) = allow_devices {
+        policy.allow_devices = v;
+    }
+    if let Some(mb) = memory_limit_mb {
+        policy.memory_limit_mb = mb.max(64);
+    }
+    if let Some(secs) = time_limit_secs {
+        policy.time_limit_secs = if secs == 0 { None } else { Some(secs) };
+    }
+    if let Some(folder) = shared_folder
+        && !folder.trim().is_empty()
+    {
+        policy.shared_folder = Some(folder);
+    }
     launch_sandboxed(&executable, &args, &policy)
 }
 
@@ -908,22 +1457,32 @@ fn main() -> ExitCode {
         scan_path_ipc,
         scan_url_ipc,
         scan_tree_ipc,
+        get_external_tools_ipc,
         open_external_url_ipc,
         get_capabilities_ipc,
         list_processes_ipc,
         preview_group_action_ipc,
         mutate_group_ipc,
         apply_network_block_ipc,
+        apply_network_block_batch_ipc,
         apply_temp_allow_ipc,
+        apply_temp_allow_batch_ipc,
         clear_network_block_ipc,
         list_network_rules_ipc,
         toggle_os_firewall_rule_ipc,
+        batch_mutate_os_firewall_rules_ipc,
         remove_os_firewall_rule_ipc,
         set_panic_lockdown_ipc,
         get_admin_snapshot_ipc,
+        get_admin_session_status_ipc,
+        unlock_admin_session_ipc,
+        lock_admin_session_ipc,
         revoke_admin_holder_ipc,
+        revoke_admin_batch_ipc,
         restore_admin_holder_ipc,
         grant_admin_temp_ipc,
+        grant_admin_batch_ipc,
+        apply_combined_app_access_ipc,
         request_app_elevation_ipc,
         get_sandbox_info_ipc,
         launch_sandboxed_ipc,
@@ -940,6 +1499,7 @@ fn main() -> ExitCode {
         list_installed_apps_ipc,
         list_sandbox_apps_ipc,
         save_sandbox_app_ipc,
+        save_sandbox_group_ipc,
         remove_sandbox_app_ipc,
         launch_sandbox_app_ipc
     ]);

@@ -45,6 +45,8 @@ pub struct TimedRuleRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxAppRule {
     pub id: String,
+    #[serde(default)]
+    pub group_name: String,
     pub app_name: String,
     pub executable_path: String,
     pub preset: String,
@@ -52,6 +54,8 @@ pub struct SandboxAppRule {
     pub allow_camera_mic: bool,
     pub allow_clipboard: bool,
     pub allow_child_processes: bool,
+    #[serde(default)]
+    pub allow_devices: bool,
     pub memory_limit_mb: u64,
     pub time_limit_secs: Option<u64>,
     pub shared_folder: Option<String>,
@@ -124,6 +128,7 @@ impl PolicyStore {
              );
              CREATE TABLE IF NOT EXISTS sandbox_apps (
                id TEXT PRIMARY KEY,
+               group_name TEXT NOT NULL DEFAULT '',
                app_name TEXT NOT NULL,
                executable_path TEXT NOT NULL,
                preset TEXT NOT NULL,
@@ -131,6 +136,7 @@ impl PolicyStore {
                allow_camera_mic INTEGER NOT NULL,
                allow_clipboard INTEGER NOT NULL,
                allow_child_processes INTEGER NOT NULL,
+               allow_devices INTEGER NOT NULL DEFAULT 0,
                memory_limit_mb INTEGER NOT NULL,
                time_limit_secs INTEGER,
                shared_folder TEXT,
@@ -141,6 +147,8 @@ impl PolicyStore {
              );",
         )
         .map_err(|err| err.to_string())?;
+        let _ = conn.execute("ALTER TABLE sandbox_apps ADD COLUMN group_name TEXT NOT NULL DEFAULT ''", []);
+        let _ = conn.execute("ALTER TABLE sandbox_apps ADD COLUMN allow_devices INTEGER NOT NULL DEFAULT 0", []);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -313,11 +321,12 @@ impl PolicyStore {
         let conn = self.conn.lock().map_err(|err| err.to_string())?;
         conn.execute(
             "INSERT INTO sandbox_apps (
-               id, app_name, executable_path, preset, allow_network, allow_camera_mic,
-               allow_clipboard, allow_child_processes, memory_limit_mb, time_limit_secs,
+               id, group_name, app_name, executable_path, preset, allow_network, allow_camera_mic,
+               allow_clipboard, allow_child_processes, allow_devices, memory_limit_mb, time_limit_secs,
                shared_folder, wrapper_path, desktop_shortcut_path, ifeo_intercept_enabled, enabled
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
              ON CONFLICT(id) DO UPDATE SET
+               group_name=excluded.group_name,
                app_name=excluded.app_name,
                executable_path=excluded.executable_path,
                preset=excluded.preset,
@@ -325,6 +334,7 @@ impl PolicyStore {
                allow_camera_mic=excluded.allow_camera_mic,
                allow_clipboard=excluded.allow_clipboard,
                allow_child_processes=excluded.allow_child_processes,
+               allow_devices=excluded.allow_devices,
                memory_limit_mb=excluded.memory_limit_mb,
                time_limit_secs=excluded.time_limit_secs,
                shared_folder=excluded.shared_folder,
@@ -334,6 +344,7 @@ impl PolicyStore {
                enabled=excluded.enabled",
             params![
                 rule.id,
+                rule.group_name,
                 rule.app_name,
                 rule.executable_path,
                 rule.preset,
@@ -341,6 +352,7 @@ impl PolicyStore {
                 i32::from(rule.allow_camera_mic),
                 i32::from(rule.allow_clipboard),
                 i32::from(rule.allow_child_processes),
+                i32::from(rule.allow_devices),
                 rule.memory_limit_mb as i64,
                 rule.time_limit_secs.map(|v| v as i64),
                 rule.shared_folder,
@@ -359,30 +371,32 @@ impl PolicyStore {
         let conn = self.conn.lock().map_err(|err| err.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, app_name, executable_path, preset, allow_network, allow_camera_mic,
-                        allow_clipboard, allow_child_processes, memory_limit_mb, time_limit_secs,
+                "SELECT id, group_name, app_name, executable_path, preset, allow_network, allow_camera_mic,
+                        allow_clipboard, allow_child_processes, allow_devices, memory_limit_mb, time_limit_secs,
                         shared_folder, wrapper_path, desktop_shortcut_path, ifeo_intercept_enabled, enabled
-                 FROM sandbox_apps ORDER BY app_name ASC",
+                 FROM sandbox_apps ORDER BY group_name ASC, app_name ASC",
             )
             .map_err(|err| err.to_string())?;
         let rows = stmt
             .query_map([], |row| {
                 Ok(SandboxAppRule {
                     id: row.get(0)?,
-                    app_name: row.get(1)?,
-                    executable_path: row.get(2)?,
-                    preset: row.get(3)?,
-                    allow_network: row.get::<_, i32>(4)? != 0,
-                    allow_camera_mic: row.get::<_, i32>(5)? != 0,
-                    allow_clipboard: row.get::<_, i32>(6)? != 0,
-                    allow_child_processes: row.get::<_, i32>(7)? != 0,
-                    memory_limit_mb: row.get::<_, i64>(8)?.max(64) as u64,
-                    time_limit_secs: row.get::<_, Option<i64>>(9)?.map(|limit_val| limit_val.max(1) as u64),
-                    shared_folder: row.get(10)?,
-                    wrapper_path: row.get(11)?,
-                    desktop_shortcut_path: row.get(12)?,
-                    ifeo_intercept_enabled: row.get::<_, i32>(13)? != 0,
-                    enabled: row.get::<_, i32>(14)? != 0,
+                    group_name: row.get(1)?,
+                    app_name: row.get(2)?,
+                    executable_path: row.get(3)?,
+                    preset: row.get(4)?,
+                    allow_network: row.get::<_, i32>(5)? != 0,
+                    allow_camera_mic: row.get::<_, i32>(6)? != 0,
+                    allow_clipboard: row.get::<_, i32>(7)? != 0,
+                    allow_child_processes: row.get::<_, i32>(8)? != 0,
+                    allow_devices: row.get::<_, i32>(9)? != 0,
+                    memory_limit_mb: row.get::<_, i64>(10)?.max(64) as u64,
+                    time_limit_secs: row.get::<_, Option<i64>>(11)?.map(|limit_val| limit_val.max(1) as u64),
+                    shared_folder: row.get(12)?,
+                    wrapper_path: row.get(13)?,
+                    desktop_shortcut_path: row.get(14)?,
+                    ifeo_intercept_enabled: row.get::<_, i32>(15)? != 0,
+                    enabled: row.get::<_, i32>(16)? != 0,
                 })
             })
             .map_err(|err| err.to_string())?;

@@ -84,6 +84,7 @@ fn persists_sandbox_app_rules_and_settings() {
 
     let rule = SandboxAppRule {
         id: "app-1".to_string(),
+        group_name: "Untrusted Tools".to_string(),
         app_name: "SampleEditor".to_string(),
         executable_path: "apps/editor/sample-editor.exe".to_string(),
         preset: "strict_offline".to_string(),
@@ -91,6 +92,7 @@ fn persists_sandbox_app_rules_and_settings() {
         allow_camera_mic: false,
         allow_clipboard: false,
         allow_child_processes: false,
+        allow_devices: false,
         memory_limit_mb: 512,
         time_limit_secs: Some(300),
         shared_folder: None,

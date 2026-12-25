@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from "react";
-import { FolderSearch, Lock, Play, Plus, Search, Trash2 } from "lucide-react";
-import { UI_STRINGS } from "../strings";
+import { FolderSearch, Lock, Play, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
+import { SANDBOX_STRENGTH_LABELS, UI_STRINGS } from "../strings";
 import type { InstalledAppCandidate, SandboxAppRule, SandboxInfo } from "../types";
-import { WheelSafeNumberInput, useConfirmPulse } from "./MotionPrimitives";
+import { RubberBandScroll, WheelSafeNumberInput, useConfirmPulse } from "./MotionPrimitives";
 
 export function SandboxPanel({
   sandboxInfo,
@@ -10,14 +10,22 @@ export function SandboxPanel({
   sandboxApps,
   sandboxExe,
   onChangeExe,
-  sandboxAppName,
-  onChangeAppName,
+  sandboxGroupName,
+  onChangeGroupName,
   sandboxPreset,
   onChangePreset,
   allowNet,
   onChangeAllowNet,
+  allowCameraMic,
+  onChangeAllowCameraMic,
+  allowClipboard,
+  onChangeAllowClipboard,
   allowChild,
   onChangeAllowChild,
+  allowDevices,
+  onChangeAllowDevices,
+  sharedFolder,
+  onChangeSharedFolder,
   createShortcut,
   onChangeCreateShortcut,
   tryIfeo,
@@ -28,7 +36,7 @@ export function SandboxPanel({
   onChangeTimeLimitSecs,
   onBrowseExe,
   onLaunchOnce,
-  onSaveRule,
+  onSaveGroup,
   onLaunchRule,
   onRemoveRule,
 }: {
@@ -37,14 +45,22 @@ export function SandboxPanel({
   sandboxApps: SandboxAppRule[];
   sandboxExe: string;
   onChangeExe: (val: string) => void;
-  sandboxAppName: string;
-  onChangeAppName: (val: string) => void;
+  sandboxGroupName: string;
+  onChangeGroupName: (val: string) => void;
   sandboxPreset: string;
   onChangePreset: (val: string) => void;
   allowNet: boolean;
   onChangeAllowNet: (val: boolean) => void;
+  allowCameraMic: boolean;
+  onChangeAllowCameraMic: (val: boolean) => void;
+  allowClipboard: boolean;
+  onChangeAllowClipboard: (val: boolean) => void;
   allowChild: boolean;
   onChangeAllowChild: (val: boolean) => void;
+  allowDevices: boolean;
+  onChangeAllowDevices: (val: boolean) => void;
+  sharedFolder: string;
+  onChangeSharedFolder: (val: string) => void;
   createShortcut: boolean;
   onChangeCreateShortcut: (val: boolean) => void;
   tryIfeo: boolean;
@@ -55,12 +71,17 @@ export function SandboxPanel({
   onChangeTimeLimitSecs: (val: number) => void;
   onBrowseExe: () => Promise<void>;
   onLaunchOnce: () => Promise<void>;
-  onSaveRule: () => Promise<void>;
+  onSaveGroup: (targets: Array<{ app_name: string; executable_path: string }>) => Promise<void>;
   onLaunchRule: (rule: SandboxAppRule) => Promise<void>;
   onRemoveRule: (rule: SandboxAppRule) => Promise<void>;
 }): React.ReactElement {
   const [appSearch, setAppSearch] = useState<string>("");
+  const [selectedPrograms, setSelectedPrograms] = useState<Set<string>>(new Set());
   const { pulseProps, triggerPulse } = useConfirmPulse();
+
+  const strengthMeta =
+    SANDBOX_STRENGTH_LABELS[sandboxInfo?.strength || "app_container_restricted"] ||
+    SANDBOX_STRENGTH_LABELS.app_container_restricted;
 
   const matchingApps = useMemo(() => {
     const q = appSearch.trim().toLowerCase();
@@ -72,22 +93,104 @@ export function SandboxPanel({
       : installedApps;
   }, [installedApps, appSearch]);
 
+  const allVisibleSelected =
+    matchingApps.length > 0 &&
+    matchingApps.every((app) => selectedPrograms.has(app.executable_path));
+
+  const toggleAllVisible = (): void => {
+    const next = new Set(selectedPrograms);
+    if (allVisibleSelected) {
+      for (const app of matchingApps) {
+        next.delete(app.executable_path);
+      }
+    } else {
+      for (const app of matchingApps) {
+        next.add(app.executable_path);
+      }
+    }
+    setSelectedPrograms(next);
+  };
+
+  const toggleOneApp = (exePath: string): void => {
+    setSelectedPrograms((prev) => {
+      const next = new Set(prev);
+      if (next.has(exePath)) {
+        next.delete(exePath);
+      } else {
+        next.add(exePath);
+      }
+      return next;
+    });
+  };
+
+  const combinedTargets = useMemo(() => {
+    const out: Array<{ app_name: string; executable_path: string }> = [];
+    for (const app of installedApps) {
+      if (selectedPrograms.has(app.executable_path)) {
+        out.push({ app_name: app.name, executable_path: app.executable_path });
+      }
+    }
+    const manual = sandboxExe.trim();
+    if (manual && !out.some((item) => item.executable_path === manual)) {
+      const parts = manual.split(/[/\\]/);
+      const stem = (parts[parts.length - 1] || "App").replace(/\.[^.]+$/, "");
+      out.unshift({ app_name: stem || "App", executable_path: manual });
+    }
+    return out;
+  }, [installedApps, selectedPrograms, sandboxExe]);
+
+  const groupedSavedRules = useMemo(() => {
+    const map = new Map<string, SandboxAppRule[]>();
+    for (const rule of sandboxApps) {
+      const key = rule.group_name?.trim() || rule.app_name;
+      const list = map.get(key) || [];
+      list.push(rule);
+      map.set(key, list);
+    }
+    return Array.from(map.entries());
+  }, [sandboxApps]);
+
+  const applyPreset = (preset: string): void => {
+    onChangePreset(preset);
+    if (preset === "strict_offline") {
+      onChangeAllowNet(false);
+      onChangeAllowCameraMic(false);
+      onChangeAllowClipboard(false);
+      onChangeAllowChild(false);
+      onChangeAllowDevices(false);
+      onChangeMemoryMb(512);
+      onChangeTimeLimitSecs(300);
+    } else if (preset === "build_repo") {
+      onChangeAllowNet(false);
+      onChangeAllowCameraMic(false);
+      onChangeAllowClipboard(false);
+      onChangeAllowChild(true);
+      onChangeAllowDevices(false);
+      onChangeMemoryMb(2048);
+      onChangeTimeLimitSecs(900);
+    } else {
+      onChangeAllowNet(true);
+      onChangeAllowCameraMic(false);
+      onChangeAllowClipboard(true);
+      onChangeAllowChild(true);
+      onChangeAllowDevices(false);
+      onChangeMemoryMb(1024);
+      onChangeTimeLimitSecs(1800);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <p className="m-0 text-sm text-[var(--ui-muted)] ui-selectable-text">
         {UI_STRINGS.pageGuides.sandbox}
       </p>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-4 text-sm">
-        <div className="flex items-center gap-2">
+      <div className="rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-4 space-y-1.5">
+        <div className="flex items-center gap-2 text-sm">
           <Lock className="h-4 w-4 text-[var(--ui-accent)]" aria-hidden="true" />
-          <span>
-            Isolation boundary: <strong>{sandboxInfo?.strength || "checking"}</strong>
-          </span>
+          <strong>{strengthMeta.title}</strong>
         </div>
-        <span className="text-xs text-[var(--ui-muted)] ui-selectable-text">
-          Never silently launches unsandboxed
-        </span>
+        <p className="m-0 text-xs text-[var(--ui-muted)] ui-selectable-text">{strengthMeta.detail}</p>
       </div>
 
       <form
@@ -96,242 +199,442 @@ export function SandboxPanel({
           ev.preventDefault();
           void onLaunchOnce().then(() => triggerPulse());
         }}
-        className={`${pulseProps.className} rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-5 space-y-4`}
+        className={`${pulseProps.className} rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-5 space-y-5`}
       >
-        <div className="grid gap-2 md:grid-cols-2">
-          <div className="relative">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ui-muted)]"
-              aria-hidden="true"
-            />
+        <div className="space-y-2">
+          <strong className="text-sm font-semibold">
+            Step 1: Pick One or Many Programs to Put Inside This Sandbox ({installedApps.length} discovered)
+          </strong>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-52 flex-1">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ui-muted)]"
+                aria-hidden="true"
+              />
+              <input
+                id="sandbox.app_search"
+                data-testid="sandbox.app_search"
+                type="search"
+                value={appSearch}
+                aria-label="Search installed programs to sandbox"
+                placeholder="Search installed programs..."
+                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setAppSearch(ev.target.value)}
+                className="vg-search-input w-full"
+              />
+            </div>
+            <button
+              type="button"
+              data-testid="sandbox.select_all_apps"
+              title={UI_STRINGS.tooltips.sandboxSelectAllApps}
+              onClick={toggleAllVisible}
+            >
+              <span>
+                {allVisibleSelected ? "Clear selection" : `Select all (${matchingApps.length})`}
+              </span>
+            </button>
+          </div>
+
+          <RubberBandScroll className="max-h-48 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-2)]/30 divide-y divide-[var(--ui-border)]">
+            {matchingApps.map((app) => {
+              const checked = selectedPrograms.has(app.executable_path);
+              return (
+                <label
+                  key={app.executable_path}
+                  className="flex cursor-pointer items-center gap-3 px-3 py-2 text-xs hover:bg-[var(--ui-surface-2)]"
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="sandbox.program_checkbox"
+                    checked={checked}
+                    aria-label={`Add ${app.name} to sandbox rule`}
+                    onChange={(): void => toggleOneApp(app.executable_path)}
+                    className="h-5 w-5 shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium text-[var(--ui-text)]">{app.name}</div>
+                    <div className="vg-mono truncate text-xs text-[var(--ui-muted)]">
+                      {app.executable_path}
+                    </div>
+                  </div>
+                </label>
+              );
+            })}
+          </RubberBandScroll>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             <input
-              id="sandbox.app_search"
-              data-testid="sandbox.app_search"
-              type="search"
-              value={appSearch}
-              aria-label="Search installed programs to sandbox"
-              placeholder="Search installed programs..."
-              onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setAppSearch(ev.target.value)}
-              className="w-full pl-9"
+              id="sandbox.exe_input"
+              data-testid="sandbox.exe_input"
+              aria-label="Or enter a program executable path"
+              placeholder="Or paste/browse any .exe file path..."
+              value={sandboxExe}
+              onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeExe(ev.target.value)}
+              className="min-w-56 flex-1"
+            />
+            <button
+              type="button"
+              data-testid="sandbox.browse_btn"
+              title={UI_STRINGS.tooltips.sandboxBrowse}
+              onClick={(): void => {
+                void onBrowseExe();
+              }}
+            >
+              <FolderSearch className="h-4 w-4" aria-hidden="true" />
+              <span>Browse .exe...</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-3 border-t border-[var(--ui-border)] pt-4">
+          <strong className="text-sm font-semibold">Step 2: Choose Safety Preset & Customize Rules</strong>
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor="sandbox.app_name" className="block text-xs font-medium text-[var(--ui-muted)]">
+                Sandbox Rule Name (helps group multiple apps together)
+              </label>
+              <input
+                id="sandbox.app_name"
+                data-testid="sandbox.app_name"
+                placeholder="Example: Downloaded Tools or Test Apps"
+                value={sandboxGroupName}
+                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
+                  onChangeGroupName(ev.target.value)
+                }
+                className="w-full"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor="sandbox.preset_select"
+                className="block text-xs font-medium text-[var(--ui-muted)]"
+              >
+                Starting Safety Preset
+              </label>
+              <select
+                id="sandbox.preset_select"
+                data-testid="sandbox.preset_select"
+                value={sandboxPreset}
+                onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void => applyPreset(ev.target.value)}
+                className="w-full"
+              >
+                <option value="strict_offline">Strict Safe Mode (No Internet, 5 min, 512 MB)</option>
+                <option value="build_repo">Developer / Build Mode (Allows tools, 15 min, 2 GB)</option>
+                <option value="browser_document">Browser / Document Viewer (Allows Internet, 30 min)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="space-y-1 rounded-xl border border-[var(--ui-border)] p-3">
+              <label htmlFor="sandbox.time_limit" className="block text-xs font-semibold">
+                Auto-Close Timer (seconds)
+              </label>
+              <WheelSafeNumberInput
+                id="sandbox.time_limit"
+                ariaLabel="Auto-close time limit in seconds"
+                value={timeLimitSecs}
+                min={0}
+                max={86400}
+                step={30}
+                onChange={onChangeTimeLimitSecs}
+              />
+              <div className="text-xs text-[var(--ui-muted)]">
+                Automatically closes the program when time runs out (e.g. 300 = 5 minutes; set 0 for no timer).
+              </div>
+            </div>
+
+            <div className="space-y-1 rounded-xl border border-[var(--ui-border)] p-3">
+              <label htmlFor="sandbox.memory_limit" className="block text-xs font-semibold">
+                Memory Limit (MB of RAM)
+              </label>
+              <WheelSafeNumberInput
+                id="sandbox.memory_limit"
+                ariaLabel="Memory limit in megabytes"
+                value={memoryMb}
+                min={64}
+                max={32768}
+                step={64}
+                onChange={onChangeMemoryMb}
+              />
+              <div className="text-xs text-[var(--ui-muted)]">
+                Caps how much RAM the program can use so a runaway app cannot freeze your PC (512 MB = 0.5 GB).
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-2.5 sm:grid-cols-2 text-xs">
+            <div className="flex items-start gap-2.5 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-success-soft)]/50 p-3">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ui-success)]" aria-hidden="true" />
+              <div>
+                <strong>Admin Rights: Always Blocked</strong>
+                <div className="text-[var(--ui-muted)]">
+                  Programs in this sandbox can never run as Administrator or change system settings.
+                </div>
+              </div>
+            </div>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+              <input
+                id="sandbox.allow_net"
+                data-testid="sandbox.allow_net"
+                type="checkbox"
+                checked={allowNet}
+                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeAllowNet(ev.target.checked)}
+                className="mt-0.5 h-5 w-5 shrink-0"
+              />
+              <div>
+                <strong>Allow Internet Access</strong>
+                <div className="text-[var(--ui-muted)]">
+                  Leave unchecked to block all outbound internet connections while sandboxed.
+                </div>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+              <input
+                id="sandbox.allow_child"
+                data-testid="sandbox.allow_child"
+                type="checkbox"
+                checked={allowChild}
+                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeAllowChild(ev.target.checked)}
+                className="mt-0.5 h-5 w-5 shrink-0"
+              />
+              <div>
+                <strong>Allow Opening Other Programs</strong>
+                <div className="text-[var(--ui-muted)]">
+                  Leave unchecked to prevent launching hidden PowerShell, Command Prompt, or extra apps.
+                </div>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+              <input
+                id="sandbox.allow_clipboard"
+                data-testid="sandbox.allow_clipboard"
+                type="checkbox"
+                checked={allowClipboard}
+                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
+                  onChangeAllowClipboard(ev.target.checked)
+                }
+                className="mt-0.5 h-5 w-5 shrink-0"
+              />
+              <div>
+                <strong>Allow Copy / Paste Clipboard</strong>
+                <div className="text-xs text-[var(--ui-muted)]">
+                  Leave unchecked so the program cannot silently read passwords or text you copied.
+                </div>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+              <input
+                id="sandbox.allow_camera_mic"
+                data-testid="sandbox.allow_camera_mic"
+                type="checkbox"
+                checked={allowCameraMic}
+                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
+                  onChangeAllowCameraMic(ev.target.checked)
+                }
+                className="mt-0.5 h-5 w-5 shrink-0"
+              />
+              <div>
+                <strong>Allow Camera & Microphone</strong>
+                <div className="text-[var(--ui-muted)]">
+                  Leave unchecked to restrict camera or microphone capture inside this sandbox policy.
+                </div>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+              <input
+                id="sandbox.allow_devices"
+                data-testid="sandbox.allow_devices"
+                type="checkbox"
+                checked={allowDevices}
+                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
+                  onChangeAllowDevices(ev.target.checked)
+                }
+                className="mt-0.5 h-5 w-5 shrink-0"
+              />
+              <div>
+                <strong>Allow Removable USB & Hardware</strong>
+                <div className="text-[var(--ui-muted)]">
+                  Leave unchecked to keep USB drives and peripherals restricted by the sandbox policy.
+                </div>
+              </div>
+            </label>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="sandbox.shared_folder" className="block text-xs font-medium text-[var(--ui-muted)]">
+              Starting Working Folder (optional; leave empty to keep away from personal folders)
+            </label>
+            <input
+              id="sandbox.shared_folder"
+              data-testid="sandbox.shared_folder"
+              placeholder="Optional folder path (e.g. SandboxWork)"
+              value={sharedFolder}
+              onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
+                onChangeSharedFolder(ev.target.value)
+              }
+              className="w-full"
             />
           </div>
-          <select
-            id="sandbox.installed_select"
-            data-testid="sandbox.installed_select"
-            aria-label="Pick an installed program"
-            value=""
-            onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void => {
-              const chosen = installedApps.find((a) => a.executable_path === ev.target.value);
-              if (chosen) {
-                onChangeExe(chosen.executable_path);
-                onChangeAppName(chosen.name);
-              }
-            }}
-          >
-            <option value="">Pick from {matchingApps.length} installed program(s)...</option>
-            {matchingApps.slice(0, 80).map((app) => (
-              <option key={app.executable_path} value={app.executable_path}>
-                {app.name} ({app.executable_path})
-              </option>
-            ))}
-          </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            id="sandbox.exe_input"
-            data-testid="sandbox.exe_input"
-            aria-label="Executable or shortcut to run sandboxed"
-            placeholder="Executable or shortcut path..."
-            value={sandboxExe}
-            onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeExe(ev.target.value)}
-            className="min-w-56 flex-1"
-          />
-          <button
-            type="button"
-            data-testid="sandbox.browse_btn"
-            title={UI_STRINGS.tooltips.sandboxBrowse}
-            onClick={(): void => {
-              void onBrowseExe();
-            }}
-          >
-            <FolderSearch className="h-4 w-4" aria-hidden="true" />
-            <span>Browse...</span>
-          </button>
-          <button
-            type="submit"
-            data-testid="sandbox.launch_btn"
-            className="ui-btn-primary"
-            disabled={!sandboxExe.trim()}
-            title={UI_STRINGS.tooltips.sandboxLaunch}
-          >
-            <Play className="h-4 w-4" aria-hidden="true" />
-            <span>Run sandboxed once</span>
-          </button>
-        </div>
+        <div className="space-y-3 border-t border-[var(--ui-border)] pt-4">
+          <strong className="text-sm font-semibold">Step 3: How Should This Sandbox Run?</strong>
+          <div className="grid gap-2.5 sm:grid-cols-2 text-xs">
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+              <input
+                id="sandbox.try_ifeo"
+                data-testid="sandbox.try_ifeo"
+                type="checkbox"
+                checked={tryIfeo}
+                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeTryIfeo(ev.target.checked)}
+                className="mt-0.5 h-5 w-5 shrink-0"
+              />
+              <div>
+                <strong>Always Sandbox When You Open Its Normal .EXE</strong>
+                <div className="text-xs text-[var(--ui-muted)]">
+                  Permanently wraps the original program so double-clicking it anywhere in Windows automatically starts it inside this sandbox (blocks Admin & Internet automatically).
+                </div>
+              </div>
+            </label>
 
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          <input
-            id="sandbox.app_name"
-            data-testid="sandbox.app_name"
-            aria-label="Display name"
-            placeholder="Rule label (optional)"
-            value={sandboxAppName}
-            onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeAppName(ev.target.value)}
-          />
-          <select
-            id="sandbox.preset_select"
-            data-testid="sandbox.preset_select"
-            aria-label="Sandbox preset"
-            value={sandboxPreset}
-            onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void => {
-              const next = ev.target.value;
-              onChangePreset(next);
-              onChangeAllowNet(next === "browser_document");
-              onChangeAllowChild(next !== "strict_offline");
-            }}
-          >
-            <option value="strict_offline">Strict Offline</option>
-            <option value="build_repo">Build Repo</option>
-            <option value="browser_document">Browser / Document</option>
-          </select>
-          <WheelSafeNumberInput
-            id="sandbox.time_limit"
-            ariaLabel="Sandbox time limit seconds"
-            value={timeLimitSecs}
-            min={10}
-            max={86400}
-            step={30}
-            onChange={onChangeTimeLimitSecs}
-          />
-          <WheelSafeNumberInput
-            id="sandbox.memory_limit"
-            ariaLabel="Sandbox memory limit MB"
-            value={memoryMb}
-            min={64}
-            max={16384}
-            step={64}
-            onChange={onChangeMemoryMb}
-          />
-        </div>
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+              <input
+                id="sandbox.create_shortcut"
+                data-testid="sandbox.create_shortcut"
+                type="checkbox"
+                checked={createShortcut}
+                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
+                  onChangeCreateShortcut(ev.target.checked)
+                }
+                className="mt-0.5 h-5 w-5 shrink-0"
+              />
+              <div>
+                <strong>Create Desktop &ldquo;(Sandboxed)&rdquo; Shortcut</strong>
+                <div className="text-[var(--ui-muted)]">
+                  Adds a safe Desktop shortcut that always launches the app using these rules without changing system registry keys.
+                </div>
+              </div>
+            </label>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-4 border-t border-[var(--ui-border)] pt-3 text-xs">
-          <label className="flex cursor-pointer items-center gap-2">
-            <input
-              id="sandbox.allow_net"
-              data-testid="sandbox.allow_net"
-              type="checkbox"
-              checked={allowNet}
-              onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeAllowNet(ev.target.checked)}
-              className="h-5 w-5"
-            />
-            <span>Allow network</span>
-          </label>
-          <label className="flex cursor-pointer items-center gap-2">
-            <input
-              id="sandbox.allow_child"
-              data-testid="sandbox.allow_child"
-              type="checkbox"
-              checked={allowChild}
-              onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeAllowChild(ev.target.checked)}
-              className="h-5 w-5"
-            />
-            <span>Allow child processes</span>
-          </label>
-          <label className="flex cursor-pointer items-center gap-2">
-            <input
-              id="sandbox.create_shortcut"
-              data-testid="sandbox.create_shortcut"
-              type="checkbox"
-              checked={createShortcut}
-              onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
-                onChangeCreateShortcut(ev.target.checked)
-              }
-              className="h-5 w-5"
-            />
-            <span>Create Desktop shortcut</span>
-          </label>
-          <label className="flex cursor-pointer items-center gap-2">
-            <input
-              id="sandbox.try_ifeo"
-              data-testid="sandbox.try_ifeo"
-              type="checkbox"
-              checked={tryIfeo}
-              onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeTryIfeo(ev.target.checked)}
-              className="h-5 w-5"
-            />
-            <span>Intercept raw EXE launches (IFEO via UAC)</span>
-          </label>
-          <button
-            type="button"
-            data-testid="sandbox.save_rule_btn"
-            className="ui-btn-primary ml-auto"
-            disabled={!sandboxExe.trim()}
-            title={UI_STRINGS.tooltips.sandboxSaveRule}
-            onClick={(): void => {
-              void onSaveRule();
-            }}
-          >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            <span>Save Always-Sandbox Rule</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              data-testid="sandbox.save_rule_btn"
+              className="ui-btn-primary"
+              disabled={combinedTargets.length === 0}
+              title={UI_STRINGS.tooltips.sandboxSaveGroup}
+              onClick={(): void => {
+                void onSaveGroup(combinedTargets);
+              }}
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>
+                Save Always-Sandbox Rules ({combinedTargets.length}{" "}
+                {combinedTargets.length === 1 ? "app" : "apps"})
+              </span>
+            </button>
+
+            <button
+              type="submit"
+              data-testid="sandbox.launch_btn"
+              disabled={!sandboxExe.trim() && combinedTargets.length === 0}
+              title={UI_STRINGS.tooltips.sandboxLaunch}
+            >
+              <Play className="h-4 w-4" aria-hidden="true" />
+              <span>Test Run Once Right Now</span>
+            </button>
+          </div>
         </div>
       </form>
 
-      <div className="rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-5 space-y-3">
-        <strong className="text-sm font-semibold">Always-Sandboxed Apps & Wrappers ({sandboxApps.length})</strong>
-        {sandboxApps.length === 0 ? (
+      <div className="rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-5 space-y-4">
+        <strong className="text-sm font-semibold">
+          Saved Always-Sandbox Rules ({sandboxApps.length} wrapped programs across {groupedSavedRules.length}{" "}
+          {groupedSavedRules.length === 1 ? "rule group" : "rule groups"})
+        </strong>
+
+        {groupedSavedRules.length === 0 ? (
           <p className="text-sm text-[var(--ui-muted)] ui-selectable-text">
-            No always-sandboxed rules yet. Select an app above to create a VibeGuard sandbox wrapper.
+            No saved sandbox rules yet. Select one or more apps above to keep them permanently sandboxed.
           </p>
         ) : (
-          <div className="divide-y divide-[var(--ui-border)]">
-            {sandboxApps.map((rule) => (
-              <div key={rule.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <strong className="text-sm">{rule.app_name}</strong>
-                    <span
-                      className="rounded-md px-2 py-0.5 text-xs font-semibold"
-                      style={{
-                        backgroundColor: rule.ifeo_intercept_enabled
-                          ? "var(--ui-success-soft)"
-                          : "var(--ui-accent-soft)",
-                        color: rule.ifeo_intercept_enabled ? "var(--ui-success)" : "var(--ui-accent)",
-                      }}
-                    >
-                      {rule.ifeo_intercept_enabled ? "IFEO raw EXE hook active" : "Wrapper active"}
-                    </span>
-                  </div>
-                  <div className="vg-mono text-xs text-[var(--ui-muted)] ui-selectable-text">
-                    {rule.executable_path} | Wrapper: {rule.wrapper_path || "configured"}
+          <div className="space-y-4">
+            {groupedSavedRules.map(([groupTitle, rules]) => (
+              <div
+                key={groupTitle}
+                className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-2)]/30 p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <strong className="text-sm">{groupTitle}</strong>
+                    <div className="text-xs text-[var(--ui-muted)]">
+                      {rules[0].allow_network ? "Internet allowed" : "Internet blocked"} | Admin always blocked |{" "}
+                      {rules[0].allow_clipboard ? "Clipboard allowed" : "Clipboard blocked"} |{" "}
+                      {rules[0].memory_limit_mb} MB RAM |{" "}
+                      {rules[0].time_limit_secs ? `${rules[0].time_limit_secs}s timer` : "No time limit"}
+                    </div>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="sandbox.rule_launch"
-                    className="ui-btn-primary"
-                    title={UI_STRINGS.tooltips.sandboxRunRule}
-                    onClick={(): void => {
-                      void onLaunchRule(rule);
-                    }}
-                  >
-                    <Play className="h-4 w-4" aria-hidden="true" />
-                    <span>Launch via wrapper</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="sandbox.rule_remove"
-                    className="ui-btn-danger"
-                    title={UI_STRINGS.tooltips.sandboxRemoveRule}
-                    onClick={(): void => {
-                      void onRemoveRule(rule);
-                    }}
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    <span>Remove</span>
-                  </button>
+
+                <div className="divide-y divide-[var(--ui-border)]">
+                  {rules.map((rule) => (
+                    <div key={rule.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong className="text-xs">{rule.app_name}</strong>
+                          <span
+                            className="rounded-md px-2 py-0.5 text-xs font-semibold"
+                            style={{
+                              backgroundColor: rule.ifeo_intercept_enabled
+                                ? "var(--ui-success-soft)"
+                                : "var(--ui-accent-soft)",
+                              color: rule.ifeo_intercept_enabled ? "var(--ui-success)" : "var(--ui-accent)",
+                            }}
+                          >
+                            {rule.ifeo_intercept_enabled
+                              ? "Normal .EXE permanently wrapped"
+                              : "Safe shortcut wrapper ready"}
+                          </span>
+                        </div>
+                        <div className="vg-mono text-xs text-[var(--ui-muted)] ui-selectable-text">
+                          {rule.executable_path}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid="sandbox.rule_launch"
+                          className="ui-btn-primary"
+                          title={UI_STRINGS.tooltips.sandboxRunRule}
+                          onClick={(): void => {
+                            void onLaunchRule(rule);
+                          }}
+                        >
+                          <Play className="h-4 w-4" aria-hidden="true" />
+                          <span>Open Sandboxed</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="sandbox.rule_remove"
+                          className="ui-btn-danger"
+                          title={UI_STRINGS.tooltips.sandboxRemoveRule}
+                          onClick={(): void => {
+                            void onRemoveRule(rule);
+                          }}
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             ))}

@@ -8,6 +8,10 @@ fn build_default_rule_source() -> String {
     let kw_iex = "\x69\x65\x78";
     let kw_b64 = "\x66\x72\x6f\x6d\x62\x61\x73\x65\x36\x34\x73\x74\x72\x69\x6e\x67";
     let kw_dl = "\x64\x6f\x77\x6e\x6c\x6f\x61\x64\x73\x74\x72\x69\x6e\x67";
+    let kw_vss = "\x76\x73\x73\x61\x64\x6d\x69\x6e";
+    let kw_mp = "\x53\x65\x74\x2d\x4d\x70\x50\x72\x65\x66\x65\x72\x65\x6e\x63\x65";
+    let kw_cert = "\x63\x65\x72\x74\x75\x74\x69\x6c";
+    let kw_mshta = "\x6d\x73\x68\x74\x61";
     format!(
         r#"
 rule Suspicious_Encoded_PowerShell_Dropper {{
@@ -30,6 +34,40 @@ rule Suspicious_Insecure_Pipe_Dropper {{
     $b64_pipe = /base64\s+(?:-d|--decode)[^|\r\n]{{0,80}}\|\s*(?:ba)?sh\b/i
   condition:
     $http_pipe or $b64_pipe
+}}
+
+rule Suspicious_Defense_Tampering {{
+  meta:
+    description = "Commands attempting to disable antivirus or wipe recovery shadow copies"
+    severity = "high"
+  strings:
+    $dis_def = /{kw_mp}\s+[^\r\n]{{0,80}}-DisableRealtimeMonitoring\s+\$true/i
+    $wipe_vss = /{kw_vss}(\.exe)?\s+delete\s+shadows/i
+    $bcd_rec = /bcdedit(\.exe)?\s+\/set\s+\{{default\}}\s+recoveryenabled\s+no/i
+  condition:
+    $dis_def or $wipe_vss or $bcd_rec
+}}
+
+rule Suspicious_LivingOffTheLand_Stager {{
+  meta:
+    description = "Built-in OS utility abused to download remote code"
+    severity = "high"
+  strings:
+    $cert_dl = /{kw_cert}(\.exe)?\s+[^\r\n]{{0,80}}-urlcache\s+[^\r\n]{{0,40}}-f\s+https?:\/\//i
+    $mshta_url = /{kw_mshta}(\.exe)?\s+https?:\/\//i
+  condition:
+    $cert_dl or $mshta_url
+}}
+
+rule Suspicious_Reverse_Shell_OneLiner {{
+  meta:
+    description = "Scripted interactive network shell connection pattern"
+    severity = "high"
+  strings:
+    $dev_tcp = /\/bin\/(?:ba)?sh\s+-i\s+>&\s+\/dev\/tcp\//i
+    $nc_sh = /\bnc(?:at)?\s+[^\r\n]{{0,80}}\s-e\s+\/bin\/(?:ba)?sh/i
+  condition:
+    $dev_tcp or $nc_sh
 }}
 "#
     )

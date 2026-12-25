@@ -8,8 +8,9 @@ use std::process::Command;
 use serde::Serialize;
 use vibeguard_core::Scanner;
 use vibeguard_core::shortcut::parse_shortcut_metadata;
-use vibeguard_core::types::{Finding, ScanReport, Severity, Verdict, VirtualEntry};
+use vibeguard_core::types::{Finding, ScanReport, ScanToolConfig, Severity, Verdict, VirtualEntry};
 
+use crate::external_tools::{run_external_file_checks, run_external_repo_checks};
 use crate::read_download_origin;
 
 /// Result of resolving shortcuts (`.lnk`, `.desktop`, `.url`, `.app`) and filesystem symlinks.
@@ -302,13 +303,22 @@ pub fn resolve_target_executable_string(raw_path: &str) -> String {
     }
 }
 
-/// Scans a local path (file, symlink, shortcut `.lnk`/`.desktop`, `.app`, or directory tree).
+/// Scans a local path (file, symlink, shortcut `.lnk`/`.desktop`, `.app`, or directory tree) using default settings.
 pub fn scan_disk_target(scanner: &Scanner, raw_path: &Path) -> Result<ScanReport, String> {
+    scan_disk_target_with_config(scanner, raw_path, &ScanToolConfig::default())
+}
+
+/// Scans a local path with user-configured depth presets and external tool checks.
+pub fn scan_disk_target_with_config(
+    scanner: &Scanner,
+    raw_path: &Path,
+    config: &ScanToolConfig,
+) -> Result<ScanReport, String> {
     let resolved = resolve_scan_target(raw_path)?;
 
     let mut extra_shortcut_findings: Vec<Finding> = Vec::new();
     for (sc_name, sc_bytes) in &resolved.shortcut_bytes {
-        let sc_report = scanner.scan_bytes(sc_name, sc_bytes, None, &[]);
+        let sc_report = scanner.scan_bytes_with_config(sc_name, sc_bytes, None, &[], config);
         for finding in sc_report.findings {
             if finding.severity != Severity::Info {
                 extra_shortcut_findings.push(finding);
@@ -330,7 +340,15 @@ pub fn scan_disk_target(scanner: &Scanner, raw_path: &Path) -> Result<ScanReport
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| resolved.resolved_path.to_string_lossy().into_owned());
-        scanner.scan_virtual_tree(&name, &entries, read_download_origin(&resolved.original_path))
+        let mut rep = scanner.scan_virtual_tree_with_config(
+            &name,
+            &entries,
+            read_download_origin(&resolved.original_path),
+            config,
+        );
+        let pkg_list = extract_repo_packages(&entries);
+        run_external_repo_checks(&mut rep, &pkg_list, config);
+        rep
     } else {
         let origin = read_download_origin(&resolved.resolved_path)
             .or_else(|| read_download_origin(&resolved.original_path));
@@ -339,7 +357,15 @@ pub fn scan_disk_target(scanner: &Scanner, raw_path: &Path) -> Result<ScanReport
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| resolved.resolved_path.to_string_lossy().into_owned());
-        scanner.scan_file_path(&name, &resolved.resolved_path, origin, &[])?
+        let mut rep = scanner.scan_file_path_with_config(
+            &name,
+            &resolved.resolved_path,
+            origin,
+            &[],
+            config,
+        )?;
+        run_external_file_checks(&mut rep, &resolved.resolved_path, config);
+        rep
     };
 
     if !extra_shortcut_findings.is_empty() {
@@ -464,4 +490,47 @@ fn collect_directory_tree(
             }
         }
     }
+}
+
+fn extract_repo_packages(entries: &[VirtualEntry]) -> Vec<(String, String, String)> {
+    let mut pkgs = Vec::new();
+    for entry in entries {
+        let lower = entry.path.to_ascii_lowercase();
+        let name = lower.rsplit('/').next().unwrap_or(&lower);
+        let Ok(text) = std::str::from_utf8(&entry.data) else {
+            continue;
+        };
+        if name == "package.json"
+            && let Ok(json) = serde_json::from_str::<serde_json::Value>(text)
+        {
+            for section in ["dependencies", "devDependencies"] {
+                if let Some(map) = json[section].as_object() {
+                    for (pkg, ver_val) in map {
+                        let ver = ver_val
+                            .as_str()
+                            .unwrap_or("")
+                            .trim_start_matches(['^', '~', '=', '>', '<', ' '])
+                            .to_string();
+                        if !pkg.trim().is_empty() && pkgs.len() < 25 {
+                            pkgs.push(("npm".to_string(), pkg.clone(), ver));
+                        }
+                    }
+                }
+            }
+        } else if name == "requirements.txt" {
+            for line in text.lines() {
+                let clean = line.trim();
+                if clean.is_empty() || clean.starts_with('#') {
+                    continue;
+                }
+                if let Some((pkg, ver)) = clean.split_once("==") {
+                    pkgs.push(("PyPI".to_string(), pkg.trim().to_string(), ver.trim().to_string()));
+                }
+                if pkgs.len() >= 25 {
+                    break;
+                }
+            }
+        }
+    }
+    pkgs
 }

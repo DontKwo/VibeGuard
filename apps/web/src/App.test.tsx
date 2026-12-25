@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { toDurationSeconds } from "./components/DurationPicker";
 import { sortProgramsBySeverity } from "./components/InstalledProgramsPanel";
 import { parseGitHubRepoUrl } from "./lib/githubFetch";
 import { formatReportMarkdown } from "./lib/reportExport";
@@ -8,7 +9,13 @@ import {
   buildVirusTotalUrlReportLink,
   encodeVirusTotalUrlId,
 } from "./lib/virustotal";
-import { NATIVE_DOWNLOAD_LINKS, UI_STRINGS } from "./strings";
+import {
+  NATIVE_DOWNLOAD_LINKS,
+  SANDBOX_STRENGTH_LABELS,
+  SCAN_MODE_META,
+  UI_STRINGS,
+  defaultScanToolConfig,
+} from "./strings";
 import type { InstalledAppCandidate, ScanReport } from "./types";
 
 describe("VibeGuard browser helpers", () => {
@@ -85,11 +92,22 @@ describe("VibeGuard browser helpers", () => {
     );
   });
 
-  it("includes Browser Web edition, per-page guides, tooltips, and concise navigation tabs", () => {
+  it("includes Browser Web edition, per-page guides, tooltips, scan modes, and human sandbox descriptions", () => {
     expect(NATIVE_DOWNLOAD_LINKS.some((entry) => entry.platform.includes("Browser"))).toBe(true);
     expect(Object.values(UI_STRINGS.pageGuides).every((text) => text.startsWith("How to use:"))).toBe(true);
     expect(Object.values(UI_STRINGS.tooltips).every((text) => text.trim().length >= 12)).toBe(true);
     expect(Object.keys(UI_STRINGS.tabs)).toEqual(["check", "network", "admin", "sandbox", "quarantine"]);
+    expect(defaultScanToolConfig("quick").use_archive_unpack).toBe(false);
+    expect(defaultScanToolConfig("deep").use_virustotal).toBe(true);
+    expect(SCAN_MODE_META.deep.label).toBe("Deep Scan");
+    expect(SANDBOX_STRENGTH_LABELS.app_container_restricted.title).not.toContain("_");
+  });
+
+  it("converts custom writable durations into seconds accurately", () => {
+    expect(toDurationSeconds(45, "seconds")).toBe(45);
+    expect(toDurationSeconds(15, "minutes")).toBe(900);
+    expect(toDurationSeconds(2, "hours")).toBe(7200);
+    expect(toDurationSeconds(10, "forever")).toBeNull();
   });
 
   it("sorts installed programs strictly by verdict severity", () => {

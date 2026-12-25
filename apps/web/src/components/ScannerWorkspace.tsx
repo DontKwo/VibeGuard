@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import {
   Check,
+  CheckCircle2,
   Copy,
   Download,
   ExternalLink,
@@ -14,14 +15,18 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldQuestion,
+  SlidersHorizontal,
   Trash2,
   Upload,
 } from "lucide-react";
-import { UI_STRINGS } from "../strings";
+import { SCAN_MODE_META, UI_STRINGS, defaultScanToolConfig } from "../strings";
 import type {
+  ExternalToolAvailability,
   InstalledAppCandidate,
   PlatformCapability,
+  ScanDepth,
   ScanReport,
+  ScanToolConfig,
   SeverityKind,
   VerdictKind,
   VirusTotalReview,
@@ -38,6 +43,19 @@ const SEVERITY_ORDER: Record<SeverityKind, number> = {
   medium: 2,
   low: 3,
   info: 4,
+};
+
+const TOOL_FIELD_MAP: Record<string, keyof Omit<ScanToolConfig, "depth"> | undefined> = {
+  yara_x: "use_yara",
+  binary_audit: "use_binary_audit",
+  archive_unpack: "use_archive_unpack",
+  secret_audit: "use_secret_audit",
+  authenticode: "use_authenticode",
+  defender_cli: "use_defender_cli",
+  clamav_cli: "use_clamav_cli",
+  circl_hashlookup: "use_circl_hashlookup",
+  osv_dev: "use_osv_dev",
+  virustotal: "use_virustotal",
 };
 
 function formatHumanBytes(bytes: number): string {
@@ -73,10 +91,26 @@ function verdictVisuals(verdict: VerdictKind): VerdictVisuals {
   }
 }
 
+function statusPillColors(status: string): { bg: string; fg: string } {
+  switch (status) {
+    case "flagged":
+      return { bg: "var(--ui-danger-soft)", fg: "var(--ui-danger)" };
+    case "warning":
+      return { bg: "var(--ui-warn-soft)", fg: "var(--ui-warn)" };
+    case "clean":
+      return { bg: "var(--ui-success-soft)", fg: "var(--ui-success)" };
+    default:
+      return { bg: "var(--ui-surface-2)", fg: "var(--ui-muted)" };
+  }
+}
+
 export function ScannerWorkspace({
   mode,
   checkMode,
   onChangeCheckMode,
+  scanConfig,
+  onChangeScanConfig,
+  externalTools,
   dragging,
   scanning,
   report,
@@ -120,6 +154,9 @@ export function ScannerWorkspace({
   mode: "browser" | "desktop";
   checkMode: CheckMode;
   onChangeCheckMode: (next: CheckMode) => void;
+  scanConfig: ScanToolConfig;
+  onChangeScanConfig: (next: ScanToolConfig) => void;
+  externalTools: ExternalToolAvailability[];
   dragging: boolean;
   scanning: boolean;
   report: ScanReport | null;
@@ -160,8 +197,9 @@ export function ScannerWorkspace({
   onCancelBatch: () => void;
   onSelectProgramDossier: (rep: ScanReport, exePath: string) => void;
 }): React.ReactElement {
-  const [detailsOpen, setDetailsOpen] = useState<boolean>(true);
+  const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
   const [capsOpen, setCapsOpen] = useState<boolean>(false);
+  const [toolsOpen, setToolsOpen] = useState<boolean>(false);
   const [copiedHash, setCopiedHash] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -195,10 +233,35 @@ export function ScannerWorkspace({
     });
   };
 
+  const selectDepth = (depth: ScanDepth): void => {
+    if (depth === "custom") {
+      onChangeScanConfig({ ...scanConfig, depth: "custom" });
+      setToolsOpen(true);
+    } else {
+      onChangeScanConfig(defaultScanToolConfig(depth));
+    }
+  };
+
+  const toggleTool = (toolId: string): void => {
+    const key = TOOL_FIELD_MAP[toolId];
+    if (!key) {
+      return;
+    }
+    onChangeScanConfig({
+      ...scanConfig,
+      depth: "custom",
+      [key]: !scanConfig[key],
+    });
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ui-border)] pb-4">
-        <div className="inline-flex rounded-xl bg-[var(--ui-surface-2)] p-1" role="tablist" aria-label="Scanner modes">
+        <div
+          className="inline-flex rounded-xl bg-[var(--ui-surface-2)] p-1"
+          role="tablist"
+          aria-label="Scanner modes"
+        >
           <button
             type="button"
             data-testid="check.mode_single"
@@ -262,7 +325,7 @@ export function ScannerWorkspace({
                     color: cap.level === "full" ? "var(--ui-success)" : "var(--ui-muted)",
                   }}
                 >
-                  {cap.level}
+                  {cap.level === "full" ? "Supported" : cap.level === "partial" ? "Limited" : "Desktop only"}
                 </span>
               </div>
               <p className="m-0 text-[var(--ui-muted)] ui-selectable-text">{cap.reason}</p>
@@ -416,7 +479,7 @@ export function ScannerWorkspace({
                 ev.preventDefault();
                 void onSubmitOmnibar();
               }}
-              className="flex flex-wrap items-center gap-2 border-t border-[var(--ui-border)] bg-[var(--ui-surface-2)]/60 p-3 rounded-b-2xl"
+              className="flex flex-wrap items-center gap-2 rounded-b-2xl border-t border-[var(--ui-border)] bg-[var(--ui-surface-2)]/60 p-3"
             >
               <Globe className="ml-2 h-4 w-4 shrink-0 text-[var(--ui-muted)]" aria-hidden="true" />
               <input
@@ -436,9 +499,119 @@ export function ScannerWorkspace({
                 disabled={scanning || !omnibarValue.trim()}
                 title={UI_STRINGS.tooltips.scanOmnibar}
               >
-                <span>{scanning ? "Scanning..." : UI_STRINGS.scanActionBtn}</span>
+                <span>{scanning ? "Checking..." : UI_STRINGS.scanActionBtn}</span>
               </button>
             </form>
+          </div>
+
+          <div className="rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Scan thoroughness">
+                <button
+                  type="button"
+                  data-testid="scan.depth_quick"
+                  aria-pressed={scanConfig.depth === "quick"}
+                  title={SCAN_MODE_META.quick.help}
+                  onClick={(): void => selectDepth("quick")}
+                  className={
+                    scanConfig.depth === "quick"
+                      ? "ui-btn-primary"
+                      : "text-[var(--ui-muted)]"
+                  }
+                >
+                  <span>{SCAN_MODE_META.quick.label}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="scan.depth_medium"
+                  aria-pressed={scanConfig.depth === "medium"}
+                  title={SCAN_MODE_META.medium.help}
+                  onClick={(): void => selectDepth("medium")}
+                  className={
+                    scanConfig.depth === "medium"
+                      ? "ui-btn-primary"
+                      : "text-[var(--ui-muted)]"
+                  }
+                >
+                  <span>{SCAN_MODE_META.medium.label}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="scan.depth_deep"
+                  aria-pressed={scanConfig.depth === "deep"}
+                  title={SCAN_MODE_META.deep.help}
+                  onClick={(): void => selectDepth("deep")}
+                  className={
+                    scanConfig.depth === "deep"
+                      ? "ui-btn-primary"
+                      : "text-[var(--ui-muted)]"
+                  }
+                >
+                  <span>{SCAN_MODE_META.deep.label}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="scan.depth_custom"
+                  aria-pressed={scanConfig.depth === "custom"}
+                  title={SCAN_MODE_META.custom.help}
+                  onClick={(): void => selectDepth("custom")}
+                  className={
+                    scanConfig.depth === "custom"
+                      ? "ui-btn-primary"
+                      : "text-[var(--ui-muted)]"
+                  }
+                >
+                  <span>{SCAN_MODE_META.custom.label}</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                data-testid="scan.tools_toggle"
+                aria-expanded={toolsOpen}
+                title="Choose which individual antivirus engines and security checks run"
+                onClick={(): void => setToolsOpen((prev) => !prev)}
+              >
+                <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+                <span>{toolsOpen ? "Hide tool list" : `Pick tools (${externalTools.length})`}</span>
+              </button>
+            </div>
+            <p className="m-0 text-xs text-[var(--ui-muted)] ui-selectable-text">
+              {SCAN_MODE_META[scanConfig.depth].help}
+            </p>
+
+            <ExpandMorph open={toolsOpen}>
+              <div className="grid gap-2 border-t border-[var(--ui-border)] pt-3 sm:grid-cols-2">
+                {externalTools.map((tool) => {
+                  const fieldKey = TOOL_FIELD_MAP[tool.id];
+                  const checked = fieldKey ? Boolean(scanConfig[fieldKey]) : true;
+                  return (
+                    <label
+                      key={tool.id}
+                      className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3 text-xs"
+                    >
+                      <input
+                        type="checkbox"
+                        data-testid="scan.tool_checkbox"
+                        checked={checked}
+                        disabled={!tool.available}
+                        aria-label={`Use ${tool.label}`}
+                        onChange={(): void => toggleTool(tool.id)}
+                        className="mt-0.5 h-5 w-5 shrink-0"
+                      />
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <strong className="text-[var(--ui-text)]">{tool.label}</strong>
+                          <span className="rounded-md bg-[var(--ui-surface-2)] px-1.5 py-0.5 text-xs text-[var(--ui-muted)]">
+                            {tool.availability_note}
+                          </span>
+                        </div>
+                        <div className="text-[var(--ui-muted)]">{tool.description}</div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </ExpandMorph>
           </div>
 
           {report && (
@@ -460,8 +633,8 @@ export function ScannerWorkspace({
                       </div>
                       <div className="space-y-1">
                         <h2 className="m-0 text-lg font-semibold break-all">{report.target_name}</h2>
-                        <div className="vg-mono text-xs text-[var(--ui-muted)]">
-                          {report.detected_type} | {formatHumanBytes(report.size_bytes)} ({report.size_bytes.toLocaleString()} B) | entropy {report.entropy.toFixed(2)}
+                        <div className="text-xs text-[var(--ui-muted)]">
+                          File size: {formatHumanBytes(report.size_bytes)}
                         </div>
                       </div>
                     </div>
@@ -477,12 +650,6 @@ export function ScannerWorkspace({
                 );
               })()}
 
-              {report.origin_hint && (
-                <div className="vg-mono rounded-lg bg-[var(--ui-surface-2)] px-3 py-2 text-xs text-[var(--ui-muted)] ui-selectable-text">
-                  Source / Path: {report.origin_hint}
-                </div>
-              )}
-
               <ul className="m-0 list-disc space-y-1 pl-5 text-sm">
                 {report.reasons.map((reason) => (
                   <li key={reason} className="ui-selectable-text">
@@ -491,56 +658,173 @@ export function ScannerWorkspace({
                 ))}
               </ul>
 
+              {(report.tool_checks || []).length > 0 && (
+                <div className="space-y-2">
+                  <strong className="text-xs text-[var(--ui-muted)]">Checks Run</strong>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {(report.tool_checks || []).map((tc) => {
+                      const colors = statusPillColors(tc.status);
+                      return (
+                        <div
+                          key={tc.id}
+                          className="flex items-start justify-between gap-2 rounded-xl border border-[var(--ui-border)] p-3 text-xs"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-1.5 font-semibold text-[var(--ui-text)]">
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span>{tc.label}</span>
+                            </div>
+                            <div className="text-[var(--ui-muted)] ui-selectable-text">{tc.summary}</div>
+                          </div>
+                          <span
+                            className="shrink-0 rounded-md px-2 py-0.5 font-semibold"
+                            style={{ backgroundColor: colors.bg, color: colors.fg }}
+                          >
+                            {tc.status === "clean"
+                              ? "Passed"
+                              : tc.status === "flagged"
+                                ? "Flagged"
+                                : tc.status === "warning"
+                                  ? "Warning"
+                                  : tc.status}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {report.build_files_detected.length > 0 && (
                 <div
                   className="rounded-xl p-3 text-sm"
                   style={{ backgroundColor: "var(--ui-warn-soft)", color: "var(--ui-warn)" }}
                 >
-                  <strong>Build scripts detected:</strong>{" "}
+                  <strong>Setup or build scripts found:</strong>{" "}
                   <span className="ui-selectable-text">
-                    {report.build_files_detected.join(", ")}. Run builds strictly inside the Sandboxes tab.
+                    If you plan to build this folder, open your terminal or app inside Safe Sandbox first.
                   </span>
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center gap-2 border-t border-[var(--ui-border)] pt-4">
-                <button
-                  type="button"
-                  data-testid="report.toggle_details"
-                  title={UI_STRINGS.tooltips.toggleDetails}
-                  onClick={(): void => setDetailsOpen((prev) => !prev)}
-                >
-                  <span>{detailsOpen ? "Hide technical details" : "Show technical details"}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="report.export_json"
-                  title={UI_STRINGS.tooltips.exportJson}
-                  onClick={(): void => onExportJson(report)}
-                >
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                  <span>{UI_STRINGS.exportJsonLabel}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="report.export_md"
-                  title={UI_STRINGS.tooltips.exportMd}
-                  onClick={(): void => onExportMd(report)}
-                >
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                  <span>{UI_STRINGS.exportMdLabel}</span>
-                </button>
+              <div
+                data-testid="virustotal.section"
+                className="space-y-3 rounded-xl border border-[var(--ui-border)] p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <strong className="text-sm">{UI_STRINGS.virustotal.heading}</strong>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="virustotal.report_link"
+                      className="ui-btn-primary"
+                      title={UI_STRINGS.tooltips.vtOpenReport}
+                      onClick={(): void => onOpenExternalUrl(vtLinkUrl)}
+                    >
+                      <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                      <span>{UI_STRINGS.virustotal.openReportBtn}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="virustotal.check_btn"
+                      disabled={vtChecking}
+                      title={UI_STRINGS.tooltips.vtCheckHash}
+                      onClick={(): void => {
+                        void onCheckVirusTotal();
+                      }}
+                    >
+                      <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                      <span>
+                        {vtChecking
+                          ? UI_STRINGS.virustotal.checkingLabel
+                          : UI_STRINGS.virustotal.checkHashBtn}
+                      </span>
+                    </button>
+                    {(lastScannedUrl || report.detected_type === "web_url") && (
+                      <button
+                        type="button"
+                        data-testid="virustotal.submit_url_btn"
+                        disabled={vtChecking}
+                        title={UI_STRINGS.tooltips.vtSubmitUrl}
+                        onClick={(): void => {
+                          void onSubmitVtUrl();
+                        }}
+                      >
+                        <span>{UI_STRINGS.virustotal.submitUrlBtn}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
 
+                <p className="m-0 text-xs text-[var(--ui-muted)] ui-selectable-text">
+                  {lastScannedUrl || report.detected_type === "web_url"
+                    ? UI_STRINGS.virustotal.urlInstructions
+                    : UI_STRINGS.virustotal.fileInstructions}
+                </p>
+
+                {vtReview && (
+                  <div
+                    data-testid="virustotal.result"
+                    className="space-y-1.5 rounded-lg bg-[var(--ui-surface-2)] p-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong className="ui-selectable-text">{vtReview.summary}</strong>
+                      {vtReview.status === "ok" && (
+                        <span
+                          className="rounded-md px-2 py-0.5 font-semibold"
+                          style={{
+                            backgroundColor:
+                              vtReview.malicious_count > 0
+                                ? "var(--ui-danger-soft)"
+                                : vtReview.suspicious_count > 0
+                                  ? "var(--ui-warn-soft)"
+                                  : "var(--ui-success-soft)",
+                            color:
+                              vtReview.malicious_count > 0
+                                ? "var(--ui-danger)"
+                                : vtReview.suspicious_count > 0
+                                  ? "var(--ui-warn)"
+                                  : "var(--ui-success)",
+                          }}
+                        >
+                          {vtReview.malicious_count} malicious / {vtReview.suspicious_count} suspicious
+                        </span>
+                      )}
+                    </div>
+                    {vtReview.flagged_vendors.length > 0 && (
+                      <div className="text-[var(--ui-danger)] ui-selectable-text">
+                        Flagged by: {vtReview.flagged_vendors.join(", ")}
+                      </div>
+                    )}
+                    {vtReview.status === "not_found" && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          data-testid="virustotal.upload_btn"
+                          title={UI_STRINGS.tooltips.vtUploadOpen}
+                          onClick={(): void => onOpenExternalUrl(vtReview.upload_url)}
+                        >
+                          <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                          <span>{UI_STRINGS.virustotal.uploadBtn}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 border-t border-[var(--ui-border)] pt-4">
                 {mode === "desktop" && lastScannedDiskPath && (
                   <>
                     <button
                       type="button"
                       data-testid="report.sandbox_btn"
+                      className="ui-btn-primary"
                       title={UI_STRINGS.tooltips.quickSandbox}
                       onClick={(): void => onSendToSandbox(lastScannedDiskPath, report.target_name)}
                     >
                       <Lock className="h-4 w-4" aria-hidden="true" />
-                      <span>Run in Sandbox</span>
+                      <span>Open in Sandbox</span>
                     </button>
                     <button
                       type="button"
@@ -549,7 +833,7 @@ export function ScannerWorkspace({
                       onClick={(): void => onSendToNetwork(lastScannedDiskPath)}
                     >
                       <Network className="h-4 w-4" aria-hidden="true" />
-                      <span>Block Network</span>
+                      <span>Block Internet</span>
                     </button>
                     <button
                       type="button"
@@ -559,197 +843,134 @@ export function ScannerWorkspace({
                       onClick={(): void =>
                         onQuarantineReport(
                           lastScannedDiskPath,
-                          report.reasons[0] || "Manual quarantine",
+                          report.reasons[0] || "Locked from scanner",
                         )
                       }
                     >
                       <Trash2 className="h-4 w-4" aria-hidden="true" />
-                      <span>Quarantine</span>
+                      <span>Lock in Safe Vault</span>
                     </button>
                   </>
                 )}
+
+                <button
+                  type="button"
+                  data-testid="report.export_md"
+                  title={UI_STRINGS.tooltips.exportMd}
+                  onClick={(): void => onExportMd(report)}
+                >
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  <span>{UI_STRINGS.exportMdLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="report.toggle_details"
+                  title={UI_STRINGS.tooltips.toggleDetails}
+                  onClick={(): void => setDetailsOpen((prev) => !prev)}
+                >
+                  <span>
+                    {detailsOpen
+                      ? "Hide technical details"
+                      : "Technical details (for experts)"}
+                  </span>
+                </button>
               </div>
 
               <ExpandMorph open={detailsOpen}>
                 <div className="space-y-4 border-t border-[var(--ui-border)] pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--ui-surface-2)] px-3 py-2 text-xs">
                     <div className="space-y-1">
+                      <div className="vg-mono ui-selectable-text">
+                        Format: {report.detected_type} | Bytes: {report.size_bytes.toLocaleString()} | Entropy: {report.entropy.toFixed(2)}
+                      </div>
                       <div className="vg-mono ui-selectable-text">SHA-256: {report.sha256}</div>
-                      <div className="vg-mono text-[var(--ui-muted)] ui-selectable-text">BLAKE3: {report.blake3}</div>
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="report.copy_sha256"
-                      title={UI_STRINGS.tooltips.copySha256}
-                      onClick={handleCopySha}
-                    >
-                      <IconCrossfade
-                        active={copiedHash}
-                        whenActive={<Check className="h-4 w-4" aria-hidden="true" />}
-                        whenIdle={<Copy className="h-4 w-4" aria-hidden="true" />}
-                        label="Copy SHA-256 status"
-                      />
-                      <span>{copiedHash ? "Copied" : "Copy SHA-256"}</span>
-                    </button>
-                  </div>
-
-                  <div
-                    data-testid="virustotal.section"
-                    className="space-y-3 rounded-xl border border-[var(--ui-border)] p-4"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <strong>{UI_STRINGS.virustotal.heading}</strong>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          data-testid="virustotal.report_link"
-                          className="ui-btn-primary"
-                          title={UI_STRINGS.tooltips.vtOpenReport}
-                          onClick={(): void => onOpenExternalUrl(vtLinkUrl)}
-                        >
-                          <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                          <span>{UI_STRINGS.virustotal.openReportBtn}</span>
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="virustotal.check_btn"
-                          disabled={vtChecking}
-                          title={UI_STRINGS.tooltips.vtCheckHash}
-                          onClick={(): void => {
-                            void onCheckVirusTotal();
-                          }}
-                        >
-                          <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                          <span>
-                            {vtChecking
-                              ? UI_STRINGS.virustotal.checkingLabel
-                              : UI_STRINGS.virustotal.checkHashBtn}
-                          </span>
-                        </button>
-                        {(lastScannedUrl || report.detected_type === "web_url") && (
-                          <button
-                            type="button"
-                            data-testid="virustotal.submit_url_btn"
-                            disabled={vtChecking}
-                            title={UI_STRINGS.tooltips.vtSubmitUrl}
-                            onClick={(): void => {
-                              void onSubmitVtUrl();
-                            }}
-                          >
-                            <span>{UI_STRINGS.virustotal.submitUrlBtn}</span>
-                          </button>
-                        )}
+                      <div className="vg-mono text-[var(--ui-muted)] ui-selectable-text">
+                        BLAKE3: {report.blake3}
                       </div>
-                    </div>
-
-                    <p className="m-0 text-xs text-[var(--ui-muted)] ui-selectable-text">
-                      {lastScannedUrl || report.detected_type === "web_url"
-                        ? UI_STRINGS.virustotal.urlInstructions
-                        : UI_STRINGS.virustotal.fileInstructions}
-                    </p>
-
-                    {vtReview && (
-                      <div
-                        data-testid="virustotal.result"
-                        className="space-y-1.5 rounded-lg bg-[var(--ui-surface-2)] p-3 text-xs"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <strong className="ui-selectable-text">{vtReview.summary}</strong>
-                          {vtReview.status === "ok" && (
-                            <span
-                              className="rounded-md px-2 py-0.5 font-semibold"
-                              style={{
-                                backgroundColor:
-                                  vtReview.malicious_count > 0
-                                    ? "var(--ui-danger-soft)"
-                                    : vtReview.suspicious_count > 0
-                                      ? "var(--ui-warn-soft)"
-                                      : "var(--ui-success-soft)",
-                                color:
-                                  vtReview.malicious_count > 0
-                                    ? "var(--ui-danger)"
-                                    : vtReview.suspicious_count > 0
-                                      ? "var(--ui-warn)"
-                                      : "var(--ui-success)",
-                              }}
-                            >
-                              {vtReview.malicious_count} malicious / {vtReview.suspicious_count} suspicious
-                            </span>
-                          )}
+                      {report.origin_hint && (
+                        <div className="vg-mono text-[var(--ui-muted)] ui-selectable-text">
+                          Location / Origin: {report.origin_hint}
                         </div>
-                        {vtReview.flagged_vendors.length > 0 && (
-                          <div className="text-[var(--ui-danger)] ui-selectable-text">
-                            Flagged by: {vtReview.flagged_vendors.join(", ")}
-                          </div>
-                        )}
-                        <div className="text-[var(--ui-muted)] ui-selectable-text">{vtReview.instructions}</div>
-                        {vtReview.status === "not_found" && (
-                          <div className="pt-1">
-                            <button
-                              type="button"
-                              data-testid="virustotal.upload_btn"
-                              title={UI_STRINGS.tooltips.vtUploadOpen}
-                              onClick={(): void => onOpenExternalUrl(vtReview.upload_url)}
-                            >
-                              <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                              <span>{UI_STRINGS.virustotal.uploadBtn}</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    <MoreOptionsMenu
-                      label={UI_STRINGS.virustotal.keyLabel}
-                      tooltip="Configure optional VirusTotal API v3 key for automatic inline lookups"
-                    >
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        <input
-                          id="vt.api_key_input"
-                          data-testid="vt.api_key_input"
-                          type="password"
-                          aria-label={UI_STRINGS.virustotal.keyLabel}
-                          placeholder={UI_STRINGS.virustotal.keyPlaceholder}
-                          value={vtApiKey}
-                          onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
-                            onChangeVtApiKey(ev.target.value)
-                          }
-                          className="min-w-48 flex-1"
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        data-testid="report.copy_sha256"
+                        title={UI_STRINGS.tooltips.copySha256}
+                        onClick={handleCopySha}
+                      >
+                        <IconCrossfade
+                          active={copiedHash}
+                          whenActive={<Check className="h-4 w-4" aria-hidden="true" />}
+                          whenIdle={<Copy className="h-4 w-4" aria-hidden="true" />}
+                          label="Copy SHA-256 status"
                         />
-                        <button
-                          type="button"
-                          data-testid="vt.save_key_btn"
-                          title={UI_STRINGS.tooltips.vtSaveKey}
-                          onClick={(): void => {
-                            void onSaveVtApiKey();
-                          }}
-                        >
-                          <span>{UI_STRINGS.virustotal.saveKeyBtn}</span>
-                        </button>
-                      </div>
-                    </MoreOptionsMenu>
+                        <span>{copiedHash ? "Copied" : "Copy Fingerprint"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="report.export_json"
+                        title={UI_STRINGS.tooltips.exportJson}
+                        onClick={(): void => onExportJson(report)}
+                      >
+                        <Download className="h-4 w-4" aria-hidden="true" />
+                        <span>{UI_STRINGS.exportJsonLabel}</span>
+                      </button>
+                    </div>
                   </div>
+
+                  <MoreOptionsMenu
+                    label={UI_STRINGS.virustotal.keyLabel}
+                    tooltip="Configure optional VirusTotal API v3 key for automatic inline lookups"
+                  >
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <input
+                        id="vt.api_key_input"
+                        data-testid="vt.api_key_input"
+                        type="password"
+                        aria-label={UI_STRINGS.virustotal.keyLabel}
+                        placeholder={UI_STRINGS.virustotal.keyPlaceholder}
+                        value={vtApiKey}
+                        onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
+                          onChangeVtApiKey(ev.target.value)
+                        }
+                        className="min-w-48 flex-1"
+                      />
+                      <button
+                        type="button"
+                        data-testid="vt.save_key_btn"
+                        title={UI_STRINGS.tooltips.vtSaveKey}
+                        onClick={(): void => {
+                          void onSaveVtApiKey();
+                        }}
+                      >
+                        <span>{UI_STRINGS.virustotal.saveKeyBtn}</span>
+                      </button>
+                    </div>
+                  </MoreOptionsMenu>
 
                   {report.android_info && (
                     <div className="rounded-xl bg-[var(--ui-surface-2)] p-3 text-xs ui-selectable-text">
                       <strong>Android Package Audit:</strong> Package{" "}
                       {report.android_info.package_name || "unknown"} | High-risk permissions:{" "}
                       {report.android_info.high_risk_permissions.join(", ") || "none"} | Trackers:{" "}
-                      {report.android_info.trackers_detected.join(", ") || "none"} | Dynamic loading:{" "}
-                      {report.android_info.dynamic_code_loading.join(", ") || "none"}
+                      {report.android_info.trackers_detected.join(", ") || "none"}
                     </div>
                   )}
 
                   {sortedFindings.length > 0 && (
                     <div className="space-y-2">
-                      <strong className="text-xs text-[var(--ui-muted)]">Detailed Findings ({sortedFindings.length})</strong>
+                      <strong className="text-xs text-[var(--ui-muted)]">
+                        Raw Rule Matches ({sortedFindings.length})
+                      </strong>
                       {sortedFindings.map((finding, idx) => (
                         <div
                           key={`${finding.id}-${idx}`}
                           className="rounded-xl border border-[var(--ui-border)] px-3 py-2 text-xs"
                         >
                           <div className="font-semibold">
-                            [{finding.severity}] {finding.title}
+                            [{finding.severity}] {finding.title} ({finding.id})
                           </div>
                           <div className="mt-0.5 text-[var(--ui-muted)] ui-selectable-text">
                             {finding.detail} ({finding.path})

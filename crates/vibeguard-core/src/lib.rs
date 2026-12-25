@@ -23,8 +23,8 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use crate::types::{
-    BinaryInspection, ContentKind, EngineProfile, Finding, ScanLimits, ScanReport, Severity,
-    Verdict, VirtualEntry,
+    BinaryInspection, ContentKind, EngineProfile, Finding, ScanLimits, ScanReport,
+    ScanToolConfig, Severity, ToolCheckResult, Verdict, VirtualEntry,
 };
 
 /// Main VibeGuard static analysis engine.
@@ -59,7 +59,7 @@ impl Scanner {
         })
     }
 
-    /// Scans a disk file of arbitrary size cleanly using buffered streaming hashes for very large binaries.
+    /// Scans a disk file of arbitrary size cleanly using default Medium settings.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn scan_file_path(
         &self,
@@ -68,17 +68,40 @@ impl Scanner {
         origin_hint: Option<String>,
         previous_signers: &[String],
     ) -> Result<ScanReport, String> {
+        self.scan_file_path_with_config(
+            name,
+            path,
+            origin_hint,
+            previous_signers,
+            &ScanToolConfig::default(),
+        )
+    }
+
+    /// Scans a disk file of arbitrary size cleanly using configurable checks and buffered streaming hashes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn scan_file_path_with_config(
+        &self,
+        name: &str,
+        path: &Path,
+        origin_hint: Option<String>,
+        previous_signers: &[String],
+        config: &ScanToolConfig,
+    ) -> Result<ScanReport, String> {
         let meta = std::fs::metadata(path)
             .map_err(|err| format!("Failed inspecting '{}': {err}", path.display()))?;
         const DIRECT_READ_THRESHOLD: u64 = 512 * 1024 * 1024;
         if meta.len() <= DIRECT_READ_THRESHOLD && (meta.len() as usize) <= self.limits.max_file_bytes {
             let bytes = std::fs::read(path)
                 .map_err(|err| format!("Failed reading '{}': {err}", path.display()))?;
-            return Ok(self.scan_bytes(name, &bytes, origin_hint, previous_signers));
+            return Ok(self.scan_bytes_with_config(
+                name,
+                &bytes,
+                origin_hint,
+                previous_signers,
+                config,
+            ));
         }
 
-        // Very large binaries (> 512 MiB): stream full-file SHA-256 and BLAKE3, parse header slice,
-        // and scan via YARA-X file scanner so huge installers/ISOs never fail on size caps.
         let file = File::open(path)
             .map_err(|err| format!("Failed opening '{}': {err}", path.display()))?;
         let mut reader = BufReader::with_capacity(1024 * 1024, file);
@@ -106,24 +129,63 @@ impl Scanner {
         let detected_type = magic::detect_content_kind(name, &prefix);
         let entropy = parsers::shannon_entropy(&prefix);
         let mut findings = Vec::new();
+        check_disguised_extension(name, &mut findings);
         let mut truncated_reason = None;
-        if let Err(err) = self.yara.scan_file(name, path, &mut findings) {
-            truncated_reason = Some(format!("Rule scan error: {err}"));
+        let mut tool_checks = Vec::new();
+        if config.use_yara {
+            let before = findings.len();
+            match self.yara.scan_file(name, path, &mut findings) {
+                Ok(()) => tool_checks.push(ToolCheckResult {
+                    id: "yara_x".to_string(),
+                    label: "Malware Pattern Rules (YARA-X)".to_string(),
+                    description: "Searches for known harmful script and dropper patterns.".to_string(),
+                    status: if findings.len() > before { "flagged" } else { "clean" }.to_string(),
+                    summary: if findings.len() > before {
+                        format!("Matched {} rule(s).", findings.len() - before)
+                    } else {
+                        "No known malware patterns matched.".to_string()
+                    },
+                }),
+                Err(err) => {
+                    truncated_reason = Some(format!("Rule scan error: {err}"));
+                    tool_checks.push(ToolCheckResult {
+                        id: "yara_x".to_string(),
+                        label: "Malware Pattern Rules (YARA-X)".to_string(),
+                        description: "Searches for known harmful script and dropper patterns.".to_string(),
+                        status: "warning".to_string(),
+                        summary: format!("Rule engine error: {err}"),
+                    });
+                }
+            }
         }
-        let binary_info = if matches!(
-            detected_type,
-            ContentKind::WindowsPe
-                | ContentKind::LinuxElf
-                | ContentKind::LinuxAppImage
-                | ContentKind::MacOsMachO
-        ) {
-            Some(parsers::inspect_native_binary(
+        let binary_info = if config.use_binary_audit
+            && matches!(
+                detected_type,
+                ContentKind::WindowsPe
+                    | ContentKind::LinuxElf
+                    | ContentKind::LinuxAppImage
+                    | ContentKind::MacOsMachO
+            ) {
+            let before = findings.len();
+            let info = Some(parsers::inspect_native_binary(
                 name,
                 &prefix,
                 detected_type,
                 entropy,
                 &mut findings,
-            ))
+            ));
+            tool_checks.push(ToolCheckResult {
+                id: "binary_audit".to_string(),
+                label: "App Structure & Tamper Check".to_string(),
+                description: "Inspects program headers, risky system calls, and packing.".to_string(),
+                status: if findings.len() > before { "warning" } else { "clean" }.to_string(),
+                summary: if findings.len() > before {
+                    format!("Noted {} structural finding(s).", findings.len() - before)
+                } else {
+                    "Program headers and structure look normal.".to_string()
+                },
+            });
+            info
         } else {
             None
         };
@@ -145,6 +207,7 @@ impl Scanner {
             engine_profile: self.profile,
             origin_hint,
             build_files_detected: Vec::new(),
+            tool_checks,
         })
     }
 
@@ -153,7 +216,7 @@ impl Scanner {
         url_scan::inspect_web_url(raw_url, self.profile)
     }
 
-    /// Scans an in-memory file or container without executing it.
+    /// Scans an in-memory file or container using default Medium checks without executing it.
     pub fn scan_bytes(
         &self,
         name: &str,
@@ -161,8 +224,27 @@ impl Scanner {
         origin_hint: Option<String>,
         previous_signers: &[String],
     ) -> ScanReport {
+        self.scan_bytes_with_config(
+            name,
+            data,
+            origin_hint,
+            previous_signers,
+            &ScanToolConfig::default(),
+        )
+    }
+
+    /// Scans an in-memory file or container using configurable engines without executing it.
+    pub fn scan_bytes_with_config(
+        &self,
+        name: &str,
+        data: &[u8],
+        origin_hint: Option<String>,
+        previous_signers: &[String],
+        config: &ScanToolConfig,
+    ) -> ScanReport {
         let mut findings: Vec<Finding> = Vec::new();
         let mut truncated_reason: Option<String> = None;
+        let mut tool_checks: Vec<ToolCheckResult> = Vec::new();
 
         if data.len() > self.limits.max_file_bytes {
             truncated_reason = Some(format!(
@@ -188,15 +270,40 @@ impl Scanner {
                 truncated_reason,
                 origin_hint,
                 Vec::new(),
+                tool_checks,
             );
         }
 
         let detected_type = magic::detect_content_kind(name, data);
         let entropy = parsers::shannon_entropy(data);
 
+        check_disguised_extension(name, &mut findings);
         check_eicar_spec(name, data, &mut findings);
-        if let Err(err) = self.yara.scan_slice(name, data, &mut findings) {
-            truncated_reason = Some(format!("Rule scan error: {err}"));
+        if config.use_yara {
+            let before = findings.len();
+            match self.yara.scan_slice(name, data, &mut findings) {
+                Ok(()) => tool_checks.push(ToolCheckResult {
+                    id: "yara_x".to_string(),
+                    label: "Malware Pattern Rules (YARA-X)".to_string(),
+                    description: "Searches for known harmful script and dropper patterns.".to_string(),
+                    status: if findings.len() > before { "flagged" } else { "clean" }.to_string(),
+                    summary: if findings.len() > before {
+                        format!("Matched {} rule(s).", findings.len() - before)
+                    } else {
+                        "No known malware patterns matched.".to_string()
+                    },
+                }),
+                Err(err) => {
+                    truncated_reason = Some(format!("Rule scan error: {err}"));
+                    tool_checks.push(ToolCheckResult {
+                        id: "yara_x".to_string(),
+                        label: "Malware Pattern Rules (YARA-X)".to_string(),
+                        description: "Searches for known harmful script and dropper patterns.".to_string(),
+                        status: "warning".to_string(),
+                        summary: format!("Rule engine error: {err}"),
+                    });
+                }
+            }
         }
 
         let mut binary_info: Option<BinaryInspection> = None;
@@ -208,32 +315,82 @@ impl Scanner {
             | ContentKind::LinuxElf
             | ContentKind::LinuxAppImage
             | ContentKind::MacOsMachO => {
-                binary_info = Some(parsers::inspect_native_binary(
-                    name,
-                    data,
-                    detected_type,
-                    entropy,
-                    &mut findings,
-                ));
+                if config.use_binary_audit {
+                    let before = findings.len();
+                    binary_info = Some(parsers::inspect_native_binary(
+                        name,
+                        data,
+                        detected_type,
+                        entropy,
+                        &mut findings,
+                    ));
+                    tool_checks.push(ToolCheckResult {
+                        id: "binary_audit".to_string(),
+                        label: "App Structure & Tamper Check".to_string(),
+                        description: "Inspects executable headers, risky system calls, and packing.".to_string(),
+                        status: if findings.len() > before { "warning" } else { "clean" }.to_string(),
+                        summary: if findings.len() > before {
+                            format!("Noted {} structural check(s).", findings.len() - before)
+                        } else {
+                            "Program headers and structure look normal.".to_string()
+                        },
+                    });
+                }
             }
             ContentKind::AndroidApk
             | ContentKind::AndroidAab
             | ContentKind::AndroidApks
             | ContentKind::AndroidXapk => {
-                android_info = Some(parsers::inspect_android_package(
-                    name,
-                    data,
-                    previous_signers,
-                    &self.limits,
-                    &mut findings,
-                    &mut truncated_reason,
-                ));
+                if config.use_binary_audit || config.use_archive_unpack {
+                    let before = findings.len();
+                    android_info = Some(parsers::inspect_android_package(
+                        name,
+                        data,
+                        previous_signers,
+                        &self.limits,
+                        &mut findings,
+                        &mut truncated_reason,
+                    ));
+                    tool_checks.push(ToolCheckResult {
+                        id: "binary_audit".to_string(),
+                        label: "Android App Permission & Signer Audit".to_string(),
+                        description: "Checks Android manifest permissions, trackers, and signing keys.".to_string(),
+                        status: if findings.len() > before { "warning" } else { "clean" }.to_string(),
+                        summary: if findings.len() > before {
+                            format!("Found {} Android warning(s).", findings.len() - before)
+                        } else {
+                            "No dangerous Android permissions or signer changes found.".to_string()
+                        },
+                    });
+                }
             }
             ContentKind::IosIpa => {
-                parsers::inspect_ios_ipa(name, data, &self.limits, &mut findings, &mut truncated_reason);
+                if config.use_archive_unpack {
+                    parsers::inspect_ios_ipa(
+                        name,
+                        data,
+                        &self.limits,
+                        &mut findings,
+                        &mut truncated_reason,
+                    );
+                }
             }
             ContentKind::Script | ContentKind::MacroDocument | ContentKind::BrowserExtension => {
-                repo::inspect_script_or_manifest(name, data, detected_type, &mut findings);
+                if config.use_secret_audit {
+                    let before = findings.len();
+                    repo::inspect_script_or_manifest(name, data, detected_type, &mut findings);
+                    tool_checks.push(ToolCheckResult {
+                        id: "secret_audit".to_string(),
+                        label: "Script, Macro & Token Check".to_string(),
+                        description: "Looks for hidden commands, macros, and leaked credentials.".to_string(),
+                        status: if findings.len() > before { "warning" } else { "clean" }.to_string(),
+                        summary: if findings.len() > before {
+                            format!("Flagged {} script or token warning(s).", findings.len() - before)
+                        } else {
+                            "No suspicious scripts or exposed tokens found.".to_string()
+                        },
+                    });
+                }
             }
             ContentKind::Shortcut => {
                 shortcut::inspect_shortcut(name, data, &mut findings);
@@ -242,24 +399,47 @@ impl Scanner {
             | ContentKind::LinuxDeb
             | ContentKind::MacOsPkg
             | ContentKind::MacOsDmg => {
-                let mut visited = 0usize;
-                let mut total_bytes = 0usize;
-                archive::inspect_container(
-                    name,
-                    data,
-                    detected_type,
-                    0,
-                    &self.limits,
-                    &self.yara,
-                    &mut visited,
-                    &mut total_bytes,
-                    &mut findings,
-                    &mut truncated_reason,
-                    &mut build_files_detected,
-                );
+                if config.use_archive_unpack {
+                    let before = findings.len();
+                    let mut visited = 0usize;
+                    let mut total_bytes = 0usize;
+                    archive::inspect_container(
+                        name,
+                        data,
+                        detected_type,
+                        0,
+                        &self.limits,
+                        &self.yara,
+                        &mut visited,
+                        &mut total_bytes,
+                        &mut findings,
+                        &mut truncated_reason,
+                        &mut build_files_detected,
+                    );
+                    tool_checks.push(ToolCheckResult {
+                        id: "archive_unpack".to_string(),
+                        label: "Archive & Installer Unpacker".to_string(),
+                        description: "Safely opens ZIP, TAR, and package containers without running them.".to_string(),
+                        status: if findings.len() > before { "warning" } else { "clean" }.to_string(),
+                        summary: format!("Inspected {visited} nested item(s)."),
+                    });
+                } else {
+                    truncated_reason.get_or_insert_with(|| {
+                        "Archive unpacking was turned off in custom scan settings.".to_string()
+                    });
+                    tool_checks.push(ToolCheckResult {
+                        id: "archive_unpack".to_string(),
+                        label: "Archive & Installer Unpacker".to_string(),
+                        description: "Safely opens ZIP, TAR, and package containers without running them.".to_string(),
+                        status: "skipped".to_string(),
+                        summary: "Turned off in Quick or Custom scan settings.".to_string(),
+                    });
+                }
             }
             _ => {
-                repo::inspect_text_secrets_if_utf8(name, data, &mut findings);
+                if config.use_secret_audit {
+                    repo::inspect_text_secrets_if_utf8(name, data, &mut findings);
+                }
             }
         }
 
@@ -273,21 +453,34 @@ impl Scanner {
             truncated_reason,
             origin_hint,
             build_files_detected,
+            tool_checks,
         )
     }
 
-    /// Recursively scans an in-memory directory or repository tree.
+    /// Recursively scans an in-memory directory or repository tree using default Medium settings.
     pub fn scan_virtual_tree(
         &self,
         root_name: &str,
         entries: &[VirtualEntry],
         origin_hint: Option<String>,
     ) -> ScanReport {
+        self.scan_virtual_tree_with_config(root_name, entries, origin_hint, &ScanToolConfig::default())
+    }
+
+    /// Recursively scans an in-memory directory or repository tree with configurable checks.
+    pub fn scan_virtual_tree_with_config(
+        &self,
+        root_name: &str,
+        entries: &[VirtualEntry],
+        origin_hint: Option<String>,
+        config: &ScanToolConfig,
+    ) -> ScanReport {
         let mut findings: Vec<Finding> = Vec::new();
         let mut truncated_reason: Option<String> = None;
         let mut total_bytes = 0usize;
         let mut build_files_detected: Vec<String> = Vec::new();
         let mut seen_paths: HashSet<String> = HashSet::new();
+        let mut tool_checks: Vec<ToolCheckResult> = Vec::new();
 
         for (idx, entry) in entries.iter().enumerate() {
             if idx >= self.limits.max_archive_entries {
@@ -309,13 +502,45 @@ impl Scanner {
                 break;
             }
 
-            repo::inspect_repo_entry(entry, &mut findings, &mut build_files_detected);
+            if config.use_secret_audit {
+                repo::inspect_repo_entry(entry, &mut findings, &mut build_files_detected);
+            }
             check_eicar_spec(&entry.path, &entry.data, &mut findings);
-            if !repo::is_non_executable_doc(&entry.path)
+            if config.use_yara
+                && !repo::is_non_executable_doc(&entry.path)
                 && let Err(err) = self.yara.scan_slice(&entry.path, &entry.data, &mut findings)
             {
                 truncated_reason = Some(format!("Rule scan error on {}: {err}", entry.path));
             }
+        }
+
+        if config.use_yara {
+            tool_checks.push(ToolCheckResult {
+                id: "yara_x".to_string(),
+                label: "Malware Pattern Rules (YARA-X)".to_string(),
+                description: "Scanned folder files for harmful script and dropper signatures.".to_string(),
+                status: if findings.iter().any(|f| f.id.starts_with("YARA_") || f.id == "EICAR_STANDARD_TEST_FILE") {
+                    "flagged"
+                } else {
+                    "clean"
+                }
+                .to_string(),
+                summary: format!("Checked {} file(s).", seen_paths.len()),
+            });
+        }
+        if config.use_secret_audit {
+            tool_checks.push(ToolCheckResult {
+                id: "secret_audit".to_string(),
+                label: "Build Script, Hook & Secret Audit".to_string(),
+                description: "Inspects install hooks, CI scripts, and accidentally exposed credentials.".to_string(),
+                status: if findings.iter().any(|f| matches!(f.category.as_str(), "secrets" | "install_hook" | "script")) {
+                    "warning"
+                } else {
+                    "clean"
+                }
+                .to_string(),
+                summary: format!("Reviewed {} file(s) for install hooks & keys.", seen_paths.len()),
+            });
         }
 
         if !build_files_detected.is_empty() {
@@ -344,6 +569,7 @@ impl Scanner {
             truncated_reason,
             origin_hint,
             build_files_detected,
+            tool_checks,
         )
     }
 
@@ -359,6 +585,7 @@ impl Scanner {
         truncated_reason: Option<String>,
         origin_hint: Option<String>,
         build_files_detected: Vec<String>,
+        tool_checks: Vec<ToolCheckResult>,
     ) -> ScanReport {
         let mut sha_hasher = Sha256::new();
         sha_hasher.update(data);
@@ -385,7 +612,38 @@ impl Scanner {
             engine_profile: self.profile,
             origin_hint,
             build_files_detected,
+            tool_checks,
         }
+    }
+}
+
+/// Recomputes overall verdict & summary reasons after external checks append findings.
+pub fn recompute_report_verdict(report: &mut ScanReport) {
+    let (verdict, reasons) = compute_verdict(
+        &report.findings,
+        report.truncated_reason.as_deref(),
+        report.detected_type,
+    );
+    report.verdict = verdict;
+    report.reasons = reasons;
+}
+
+fn check_disguised_extension(path: &str, findings: &mut Vec<Finding>) {
+    let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let lower_name = file_name.to_ascii_lowercase();
+    let double_ext_pairs = [
+        ".pdf.exe", ".doc.exe", ".docx.exe", ".jpg.exe", ".png.exe", ".txt.exe",
+        ".pdf.scr", ".zip.exe", ".pdf.bat", ".pdf.ps1",
+    ];
+    if double_ext_pairs.iter().any(|suffix| lower_name.ends_with(suffix)) {
+        findings.push(Finding {
+            id: "DISGUISED_DOUBLE_EXTENSION".to_string(),
+            severity: Severity::High,
+            category: "deception".to_string(),
+            title: "Filename disguises a runnable program as a safe document".to_string(),
+            detail: format!("'{file_name}' hides a program extension behind a normal document extension."),
+            path: path.to_string(),
+        });
     }
 }
 

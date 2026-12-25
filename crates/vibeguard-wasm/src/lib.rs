@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use vibeguard_core::types::{EngineProfile, ScanLimits, VirtualEntry};
+use vibeguard_core::types::{EngineProfile, ScanLimits, ScanToolConfig, VirtualEntry};
 use vibeguard_core::Scanner;
 use wasm_bindgen::prelude::*;
 
@@ -58,6 +58,16 @@ pub fn scan_bytes(name: &str, data: &[u8]) -> Result<JsValue, JsValue> {
     let scanner = Scanner::new(EngineProfile::BrowserLiteWasm, ScanLimits::browser_default())
         .map_err(|err| JsValue::from_str(&err))?;
     let report = scanner.scan_bytes(name, data, None, &[]);
+    serde_wasm_bindgen::to_value(&report).map_err(|err| JsValue::from_str(&err.to_string()))
+}
+
+/// Scans an uploaded file buffer locally in WebAssembly using user-configured scan depth and toggles.
+#[wasm_bindgen]
+pub fn scan_bytes_configured(name: &str, data: &[u8], config_json: JsValue) -> Result<JsValue, JsValue> {
+    let config: ScanToolConfig = serde_wasm_bindgen::from_value(config_json).unwrap_or_default();
+    let scanner = Scanner::new(EngineProfile::BrowserLiteWasm, ScanLimits::browser_default())
+        .map_err(|err| JsValue::from_str(&err))?;
+    let report = scanner.scan_bytes_with_config(name, data, None, &[], &config);
     serde_wasm_bindgen::to_value(&report).map_err(|err| JsValue::from_str(&err.to_string()))
 }
 
@@ -122,5 +132,28 @@ pub fn scan_virtual_tree(root_name: &str, entries_json: JsValue) -> Result<JsVal
     let scanner = Scanner::new(EngineProfile::BrowserLiteWasm, ScanLimits::browser_default())
         .map_err(|err| JsValue::from_str(&err))?;
     let report = scanner.scan_virtual_tree(root_name, &converted, None);
+    serde_wasm_bindgen::to_value(&report).map_err(|err| JsValue::from_str(&err.to_string()))
+}
+
+/// Recursively scans a folder or repo tree locally in WebAssembly with user tool settings.
+#[wasm_bindgen]
+pub fn scan_virtual_tree_configured(
+    root_name: &str,
+    entries_json: JsValue,
+    config_json: JsValue,
+) -> Result<JsValue, JsValue> {
+    let entries: Vec<JsVirtualEntry> = serde_wasm_bindgen::from_value(entries_json)
+        .map_err(|err| JsValue::from_str(&err.to_string()))?;
+    let config: ScanToolConfig = serde_wasm_bindgen::from_value(config_json).unwrap_or_default();
+    let converted: Vec<VirtualEntry> = entries
+        .into_iter()
+        .map(|item| VirtualEntry {
+            path: item.path,
+            data: item.data,
+        })
+        .collect();
+    let scanner = Scanner::new(EngineProfile::BrowserLiteWasm, ScanLimits::browser_default())
+        .map_err(|err| JsValue::from_str(&err))?;
+    let report = scanner.scan_virtual_tree_with_config(root_name, &converted, None, &config);
     serde_wasm_bindgen::to_value(&report).map_err(|err| JsValue::from_str(&err.to_string()))
 }

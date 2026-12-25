@@ -18,13 +18,10 @@ use windows::Win32::System::Diagnostics::Debug::DebugActiveProcessStop;
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
-};
-#[cfg(target_os = "windows")]
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+    JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+    JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    TerminateJobObject,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_ALL_ACCESS};
@@ -34,6 +31,8 @@ use windows::Win32::UI::Controls::Dialogs::{
 };
 
 use crate::SandboxPreset;
+#[cfg(target_os = "windows")]
+use crate::elevation::{PrivilegedOp, execute_privileged_op};
 use crate::network::{apply_network_block, clear_network_block};
 use crate::resolve::{resolve_scan_target, resolve_target_executable_string};
 
@@ -63,6 +62,7 @@ pub struct SandboxPolicy {
     pub allow_camera_mic: bool,
     pub allow_clipboard: bool,
     pub allow_child_processes: bool,
+    pub allow_devices: bool,
     pub allow_admin: bool,
     pub memory_limit_mb: u64,
     pub time_limit_secs: Option<u64>,
@@ -79,6 +79,7 @@ impl SandboxPolicy {
                 allow_camera_mic: false,
                 allow_clipboard: false,
                 allow_child_processes: false,
+                allow_devices: false,
                 allow_admin: false,
                 memory_limit_mb: 512,
                 time_limit_secs: Some(300),
@@ -90,6 +91,7 @@ impl SandboxPolicy {
                 allow_camera_mic: false,
                 allow_clipboard: false,
                 allow_child_processes: true,
+                allow_devices: false,
                 allow_admin: false,
                 memory_limit_mb: 2048,
                 time_limit_secs: Some(900),
@@ -101,6 +103,7 @@ impl SandboxPolicy {
                 allow_camera_mic: false,
                 allow_clipboard: true,
                 allow_child_processes: true,
+                allow_devices: false,
                 allow_admin: false,
                 memory_limit_mb: 1024,
                 time_limit_secs: Some(1800),
@@ -122,6 +125,7 @@ impl SandboxPolicy {
             allow_camera_mic: rule.allow_camera_mic,
             allow_clipboard: rule.allow_clipboard,
             allow_child_processes: rule.allow_child_processes,
+            allow_devices: rule.allow_devices,
             allow_admin: false,
             memory_limit_mb: rule.memory_limit_mb.max(64),
             time_limit_secs: rule.time_limit_secs,
@@ -300,6 +304,13 @@ fn spawn_sandboxed_child(
         const DEBUG_ONLY_THIS_PROCESS: u32 = 0x0000_0002;
         let mut cmd = Command::new(executable);
         cmd.args(args);
+        // Ensure sandboxed processes cannot elevate automatically via manifest or compat flags.
+        cmd.env("__COMPAT_LAYER", "RunAsInvoker");
+        if let Some(folder) = &policy.shared_folder
+            && Path::new(folder).is_dir()
+        {
+            cmd.current_dir(folder);
+        }
         let flags = if from_ifeo {
             CREATE_NO_WINDOW | DEBUG_ONLY_THIS_PROCESS
         } else {
@@ -336,6 +347,19 @@ fn spawn_sandboxed_child(
                 &info as *const _ as *const std::ffi::c_void,
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             );
+
+            if !policy.allow_clipboard {
+                let mut ui = JOBOBJECT_BASIC_UI_RESTRICTIONS::default();
+                ui.UIRestrictionsClass =
+                    JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
+                let _ = SetInformationJobObject(
+                    job,
+                    JobObjectBasicUIRestrictions,
+                    &ui as *const _ as *const std::ffi::c_void,
+                    std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+                );
+            }
+
             if let Ok(proc_handle) = OpenProcess(PROCESS_ALL_ACCESS, false, pid) {
                 let _ = AssignProcessToJobObject(job, proc_handle);
                 let _ = CloseHandle(proc_handle);
@@ -468,93 +492,69 @@ pub fn create_sandbox_wrapper_and_shortcut(
     Ok(())
 }
 
-/// Enables or clears Windows IFEO Debugger interception for `executable_path`.
+/// Enables or clears Windows IFEO Debugger interception for `executable_path` (using active Admin session or UAC).
 pub fn set_windows_ifeo_debugger(
     executable_path: &str,
     rule_id: &str,
     enable: bool,
 ) -> Result<String, String> {
+    set_windows_ifeo_batch(&[(executable_path.to_string(), rule_id.to_string())], enable)
+}
+
+/// Enables or clears Windows IFEO Debugger interception for many executables in one single UAC operation.
+pub fn set_windows_ifeo_batch(entries: &[(String, String)], enable: bool) -> Result<String, String> {
+    if entries.is_empty() {
+        return Ok(String::new());
+    }
     #[cfg(target_os = "windows")]
     {
-        let Some(basename) = Path::new(executable_path)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-        else {
-            return Err("Could not extract executable filename for IFEO rule.".to_string());
-        };
-        let subkey = format!(
-            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{basename}"
-        );
-        let wide_subkey: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
-        let val_name: Vec<u16> = "Debugger".encode_utf16().chain(std::iter::once(0)).collect();
-
-        if enable {
-            let host_bin = resolve_wrapper_host_binary();
-            let cmdline = format!(
-                "\"{}\" --sandbox-ifeo --rule-id {} --",
-                host_bin.display(),
-                rule_id
-            );
-            let wide_val: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
-            let byte_slice = unsafe {
-                std::slice::from_raw_parts(wide_val.as_ptr() as *const u8, wide_val.len() * 2)
+        let host_bin = resolve_wrapper_host_binary();
+        let host_esc = host_bin.display().to_string().replace('\'', "''");
+        let mut statements = Vec::with_capacity(entries.len());
+        let mut labels = Vec::new();
+        for (exe_path, rule_id) in entries {
+            let Some(basename) = Path::new(exe_path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+            else {
+                continue;
             };
-            // SAFETY: Writes IFEO Debugger value under HKLM if running elevated.
-            unsafe {
-                let mut hkey = HKEY::default();
-                let res = RegCreateKeyExW(
-                    HKEY_LOCAL_MACHINE,
-                    windows::core::PCWSTR(wide_subkey.as_ptr()),
-                    None,
-                    None,
-                    REG_OPTION_NON_VOLATILE,
-                    KEY_SET_VALUE | KEY_WOW64_64KEY,
-                    None,
-                    &mut hkey,
-                    None,
-                );
-                if res.is_err() {
-                    return Err(format!(
-                        "IFEO raw-EXE interception requires Administrator permission ({:?}). Use the VibeGuard Sandbox Wrapper shortcut or run VibeGuard as Administrator once.",
-                        res
-                    ));
-                }
-                let set_res = RegSetValueExW(
-                    hkey,
-                    windows::core::PCWSTR(val_name.as_ptr()),
-                    None,
-                    REG_SZ,
-                    Some(byte_slice),
-                );
-                let _ = RegCloseKey(hkey);
-                if set_res.is_err() {
-                    return Err(format!("Failed writing IFEO Debugger key: {:?}", set_res));
-                }
+            labels.push(basename.clone());
+            let base_esc = basename.replace('\'', "''");
+            let rule_esc = rule_id.replace('\'', "''");
+            let reg_path = format!(
+                "Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\{base_esc}"
+            );
+            if enable {
+                let dbg_val = format!("\"{host_esc}\" --sandbox-ifeo --rule-id {rule_esc} --");
+                let dbg_esc = dbg_val.replace('\'', "''");
+                statements.push(format!(
+                    "New-Item -Path '{reg_path}' -Force | Out-Null; Set-ItemProperty -Path '{reg_path}' -Name 'Debugger' -Value '{dbg_esc}'"
+                ));
+            } else {
+                statements.push(format!(
+                    "Remove-ItemProperty -Path '{reg_path}' -Name 'Debugger' -ErrorAction SilentlyContinue"
+                ));
             }
-            Ok(format!("Enabled system-wide IFEO sandbox interception for {basename}."))
-        } else {
-            // SAFETY: Removes IFEO Debugger value cleanly.
-            unsafe {
-                let mut hkey = HKEY::default();
-                if RegOpenKeyExW(
-                    HKEY_LOCAL_MACHINE,
-                    windows::core::PCWSTR(wide_subkey.as_ptr()),
-                    None,
-                    KEY_SET_VALUE | KEY_WOW64_64KEY,
-                    &mut hkey,
-                )
-                .is_ok()
-                {
-                    let _ = RegDeleteValueW(hkey, windows::core::PCWSTR(val_name.as_ptr()));
-                    let _ = RegCloseKey(hkey);
-                }
-            }
-            Ok(format!("Cleared IFEO interception for {basename}."))
         }
+        if statements.is_empty() {
+            return Err("Could not extract executable filename for IFEO interception.".to_string());
+        }
+        execute_privileged_op(&PrivilegedOp::PowershellScript {
+            script: statements.join("; "),
+        })?;
+        return Ok(if enable {
+            format!(
+                "Permanent native-EXE sandbox intercept enabled for {}.",
+                labels.join(", ")
+            )
+        } else {
+            format!("Cleared permanent intercept for {}.", labels.join(", "))
+        });
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (executable_path, rule_id, enable);
+        let _ = (entries, enable);
         Err("IFEO Debugger interception is Windows-only; use wrapper scripts on Unix.".to_string())
     }
 }
@@ -684,11 +684,11 @@ pub fn pick_executable_file() -> Option<String> {
     }
 }
 
-/// Discovers installed desktop applications from Start Menu shortcuts, binaries, and installed app directories.
+/// Discovers installed desktop applications from Start Menu shortcuts, binaries, Uninstall keys, and app folders.
 pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    const MAX_CANDIDATES: usize = 240;
+    const MAX_CANDIDATES: usize = 1200;
 
     let mut push_candidate = |name: String, raw_path: &Path, source: &str, resolved_via: Option<String>| {
         if out.len() >= MAX_CANDIDATES {
@@ -775,6 +775,12 @@ pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
                 push_candidate(name, path, &source, via);
             });
         }
+
+        // 3. Windows Uninstall registry keys (DisplayIcon -> main .exe)
+        for (app_name, exe_path) in collect_windows_uninstall_exes() {
+            let p = PathBuf::from(&exe_path);
+            push_candidate(app_name, &p, "Installed Registry", None);
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -845,6 +851,46 @@ pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
 }
 
 #[cfg(target_os = "windows")]
+fn collect_windows_uninstall_exes() -> Vec<(String, String)> {
+    let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$paths = @(
+  'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'Registry::HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)
+$rows = @()
+foreach ($item in (Get-ItemProperty $paths)) {
+  $name = [string]$item.DisplayName
+  $icon = [string]$item.DisplayIcon
+  if (-not $name -or -not $icon) { continue }
+  $clean = ($icon -split ',')[0].Trim().Trim('"')
+  if ($clean -match '\.exe$' -and (Test-Path -LiteralPath $clean)) {
+    $rows += [pscustomobject]@{ name = $name; exe = $clean }
+  }
+}
+if ($rows.Count -eq 0) { '[]' } elseif ($rows.Count -eq 1) { '[' + ($rows[0] | ConvertTo-Json -Compress) + ']' } else { $rows | ConvertTo-Json -Compress }
+"#;
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script]);
+    cmd.creation_flags(0x0800_0000);
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    #[derive(serde::Deserialize)]
+    struct Row {
+        name: String,
+        exe: String,
+    }
+    let rows: Vec<Row> =
+        serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap_or_default();
+    rows.into_iter().map(|r| (r.name, r.exe)).collect()
+}
+
+#[cfg(target_os = "windows")]
 fn collect_shortcuts_and_exes<F>(dir: &Path, remaining_depth: usize, on_found: &mut F)
 where
     F: FnMut(String, &Path, Option<String>),
@@ -852,7 +898,7 @@ where
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten().take(120) {
+    for entry in entries.flatten().take(300) {
         let path = entry.path();
         if path.is_dir() {
             if remaining_depth > 1 {

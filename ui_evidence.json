@@ -14,14 +14,91 @@
       "source_hash": "e5116241e16c66e3"
     },
     {
-      "control_id": "scan.omnibar_input",
-      "input_kind": "keyboard",
+      "control_id": "scan.depth_quick",
+      "input_kind": "mouse",
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
       "sequence_number": 2,
       "screen_state_id": "default",
-      "latency_ms": 5,
+      "latency_ms": 9,
+      "source_hash": "6af3cd4dff698c04"
+    },
+    {
+      "control_id": "scan.depth_medium",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 3,
+      "screen_state_id": "default",
+      "latency_ms": 7,
+      "source_hash": "2117c75cd934a6e7"
+    },
+    {
+      "control_id": "scan.depth_deep",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 4,
+      "screen_state_id": "default",
+      "latency_ms": 7,
+      "source_hash": "23f7b5a2e8259a22"
+    },
+    {
+      "control_id": "scan.depth_custom",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 5,
+      "screen_state_id": "default",
+      "latency_ms": 3,
+      "source_hash": "429e42da0bdf1a5a"
+    },
+    {
+      "control_id": "scan.tool_checkbox",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 6,
+      "screen_state_id": "default",
+      "latency_ms": 4,
+      "source_hash": "dd8162e040e1397b"
+    },
+    {
+      "control_id": "scan.tool_checkbox",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 7,
+      "screen_state_id": "default",
+      "latency_ms": 3,
+      "source_hash": "dd8162e040e1397b"
+    },
+    {
+      "control_id": "scan.tools_toggle",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 8,
+      "screen_state_id": "default",
+      "latency_ms": 4,
+      "source_hash": "bbe1123df58e89cb"
+    },
+    {
+      "control_id": "scan.omnibar_input",
+      "input_kind": "keyboard",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 9,
+      "screen_state_id": "default",
+      "latency_ms": 4,
       "source_hash": "807a88c58e1ac687"
     },
     {
@@ -30,9 +107,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 3,
+      "sequence_number": 10,
       "screen_state_id": "default",
-      "latency_ms": 8,
+      "latency_ms": 7,
       "source_hash": "e5116241e16c66e3"
     },
     {
@@ -41,7 +118,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 4,
+      "sequence_number": 11,
       "screen_state_id": "default",
       "latency_ms": 45,
       "source_hash": "797a4189d70e778b"
@@ -52,10 +129,21 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 5,
+      "sequence_number": 12,
       "screen_state_id": "default",
-      "latency_ms": 5,
+      "latency_ms": 7,
       "source_hash": "136657bb5f181405"
+    },
+    {
+      "control_id": "report.toggle_details",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 13,
+      "screen_state_id": "default",
+      "latency_ms": 7,
+      "source_hash": "afaa535426068316"
     },
     {
       "control_id": "more.toggle",
@@ -63,9 +151,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 6,
+      "sequence_number": 14,
       "screen_state_id": "default",
-      "latency_ms": 9,
+      "latency_ms": 7,
       "source_hash": "d097f3989e75e91e"
     },
     {
@@ -74,7 +162,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 7,
+      "sequence_number": 15,
       "screen_state_id": "default",
       "latency_ms": 6,
       "source_hash": "dd39ee88291e256c"
@@ -85,10 +173,54 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 8,
+      "sequence_number": 16,
       "screen_state_id": "default",
-      "latency_ms": 5,
+      "latency_ms": 3,
       "source_hash": "c60033d1c9e99b50"
+    },
+    {
+      "control_id": "report.copy_sha256",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 17,
+      "screen_state_id": "default",
+      "latency_ms": 7,
+      "source_hash": "a1fc42effca3f393"
+    },
+    {
+      "control_id": "report.export_json",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 18,
+      "screen_state_id": "default",
+      "latency_ms": 6,
+      "source_hash": "4ab7c56c6b72c7ea"
+    },
+    {
+      "control_id": "report.export_md",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 19,
+      "screen_state_id": "default",
+      "latency_ms": 14,
+      "source_hash": "513c48cbc8cd292a"
+    },
+    {
+      "control_id": "report.toggle_details",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 20,
+      "screen_state_id": "default",
+      "latency_ms": 3,
+      "source_hash": "afaa535426068316"
     },
     {
       "control_id": "scan.folder_btn",
@@ -96,7 +228,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 9,
+      "sequence_number": 21,
       "screen_state_id": "default",
       "latency_ms": 10,
       "source_hash": "292c01b0961a5edd"
@@ -107,7 +239,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 10,
+      "sequence_number": 22,
       "screen_state_id": "default",
       "latency_ms": 12,
       "source_hash": "27ceb05da2b79413"
@@ -118,54 +250,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 11,
+      "sequence_number": 23,
       "screen_state_id": "default",
-      "latency_ms": 10,
+      "latency_ms": 3,
       "source_hash": "30cea24b763456c6"
-    },
-    {
-      "control_id": "report.toggle_details",
-      "input_kind": "mouse",
-      "trusted": true,
-      "control_state": "enabled",
-      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 12,
-      "screen_state_id": "default",
-      "latency_ms": 12,
-      "source_hash": "afaa535426068316"
-    },
-    {
-      "control_id": "report.toggle_details",
-      "input_kind": "mouse",
-      "trusted": true,
-      "control_state": "enabled",
-      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 13,
-      "screen_state_id": "default",
-      "latency_ms": 13,
-      "source_hash": "afaa535426068316"
-    },
-    {
-      "control_id": "report.export_json",
-      "input_kind": "mouse",
-      "trusted": true,
-      "control_state": "enabled",
-      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 14,
-      "screen_state_id": "default",
-      "latency_ms": 17,
-      "source_hash": "4ab7c56c6b72c7ea"
-    },
-    {
-      "control_id": "report.export_md",
-      "input_kind": "mouse",
-      "trusted": true,
-      "control_state": "enabled",
-      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 15,
-      "screen_state_id": "default",
-      "latency_ms": 9,
-      "source_hash": "513c48cbc8cd292a"
     },
     {
       "control_id": "scan.caps_toggle",
@@ -173,9 +261,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 16,
+      "sequence_number": 24,
       "screen_state_id": "default",
-      "latency_ms": 5,
+      "latency_ms": 3,
       "source_hash": "b4e0d4ce89294734"
     },
     {
@@ -184,7 +272,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 17,
+      "sequence_number": 25,
       "screen_state_id": "default",
       "latency_ms": 5,
       "source_hash": "5d12e3d0a03be694"
@@ -195,9 +283,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 18,
+      "sequence_number": 26,
       "screen_state_id": "default",
-      "latency_ms": 15,
+      "latency_ms": 7,
       "source_hash": "2a871fef0fd6264e"
     },
     {
@@ -206,9 +294,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 19,
+      "sequence_number": 27,
       "screen_state_id": "default",
-      "latency_ms": 15,
+      "latency_ms": 3,
       "source_hash": "c5dbe666bc5bb2fc"
     },
     {
@@ -217,9 +305,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 20,
+      "sequence_number": 28,
       "screen_state_id": "default",
-      "latency_ms": 13,
+      "latency_ms": 4,
       "source_hash": "397864794f78928a"
     },
     {
@@ -228,9 +316,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 21,
+      "sequence_number": 29,
       "screen_state_id": "default",
-      "latency_ms": 5,
+      "latency_ms": 8,
       "source_hash": "a9f90a1d8e31a02a"
     },
     {
@@ -239,9 +327,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 22,
+      "sequence_number": 30,
       "screen_state_id": "default",
-      "latency_ms": 5,
+      "latency_ms": 4,
       "source_hash": "9e141d5c9736e2ce"
     },
     {
@@ -250,9 +338,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 23,
+      "sequence_number": 31,
       "screen_state_id": "default",
-      "latency_ms": 4,
+      "latency_ms": 3,
       "source_hash": "c5dbe666bc5bb2fc"
     },
     {
@@ -261,7 +349,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 24,
+      "sequence_number": 32,
       "screen_state_id": "default",
       "latency_ms": 4,
       "source_hash": "60d6868c66f4df7b"
@@ -272,9 +360,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 25,
+      "sequence_number": 33,
       "screen_state_id": "default",
-      "latency_ms": 8,
+      "latency_ms": 3,
       "source_hash": "5c320f562e27612a"
     },
     {
@@ -283,9 +371,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 26,
+      "sequence_number": 34,
       "screen_state_id": "default",
-      "latency_ms": 5,
+      "latency_ms": 3,
       "source_hash": "dbaf0c8017bdfd72"
     },
     {
@@ -294,9 +382,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 27,
+      "sequence_number": 35,
       "screen_state_id": "default",
-      "latency_ms": 9,
+      "latency_ms": 3,
       "source_hash": "6dd3fd62634bb141"
     },
     {
@@ -305,9 +393,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 28,
+      "sequence_number": 36,
       "screen_state_id": "default",
-      "latency_ms": 7,
+      "latency_ms": 3,
       "source_hash": "bf1594fdaee82624"
     },
     {
@@ -316,7 +404,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 29,
+      "sequence_number": 37,
       "screen_state_id": "default",
       "latency_ms": 5,
       "source_hash": "7be77af0cd43e5cb"
@@ -327,7 +415,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 30,
+      "sequence_number": 38,
       "screen_state_id": "default",
       "latency_ms": 5,
       "source_hash": "5a41f09681371884"
@@ -338,7 +426,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 31,
+      "sequence_number": 39,
       "screen_state_id": "default",
       "latency_ms": 5,
       "source_hash": "ecbf1d75892a549d"
@@ -349,7 +437,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 32,
+      "sequence_number": 40,
       "screen_state_id": "default",
       "latency_ms": 5,
       "source_hash": "99081bab2859bad4"
@@ -360,7 +448,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 33,
+      "sequence_number": 41,
       "screen_state_id": "default",
       "latency_ms": 5,
       "source_hash": "d9b9941331180e53"
@@ -371,7 +459,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 34,
+      "sequence_number": 42,
       "screen_state_id": "default",
       "latency_ms": 4,
       "source_hash": "c5dbe666bc5bb2fc"
@@ -382,9 +470,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 35,
+      "sequence_number": 43,
       "screen_state_id": "default",
-      "latency_ms": 4,
+      "latency_ms": 5,
       "source_hash": "3a1396205dc07c46"
     },
     {
@@ -393,10 +481,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 36,
+      "sequence_number": 44,
       "screen_state_id": "default",
-      "latency_ms": 2,
-      "source_hash": "f4f162801d7b2b87"
+      "latency_ms": 3,
+      "source_hash": "a03e76d2249a03ab"
     },
     {
       "control_id": "scan.omnibar_input",
@@ -404,9 +492,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 37,
+      "sequence_number": 45,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 9,
       "source_hash": "807a88c58e1ac687"
     },
     {
@@ -415,7 +503,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 38,
+      "sequence_number": 46,
       "screen_state_id": "default",
       "latency_ms": 5,
       "source_hash": "e5116241e16c66e3"
@@ -426,9 +514,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 39,
+      "sequence_number": 47,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 5,
       "source_hash": "fadd167d5058006b"
     },
     {
@@ -437,9 +525,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 40,
+      "sequence_number": 48,
       "screen_state_id": "default",
-      "latency_ms": 1,
+      "latency_ms": 3,
       "source_hash": "0d5b27ef3f27f5a6"
     },
     {
@@ -448,9 +536,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 41,
+      "sequence_number": 49,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 3,
       "source_hash": "807a88c58e1ac687"
     },
     {
@@ -459,21 +547,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 42,
+      "sequence_number": 50,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 5,
       "source_hash": "e5116241e16c66e3"
-    },
-    {
-      "control_id": "report.copy_sha256",
-      "input_kind": "mouse",
-      "trusted": true,
-      "control_state": "enabled",
-      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 43,
-      "screen_state_id": "default",
-      "latency_ms": 2,
-      "source_hash": "a1fc42effca3f393"
     },
     {
       "control_id": "virustotal.check_btn",
@@ -481,9 +558,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 44,
+      "sequence_number": 51,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 6,
       "source_hash": "136657bb5f181405"
     },
     {
@@ -492,9 +569,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 45,
+      "sequence_number": 52,
       "screen_state_id": "default",
-      "latency_ms": 1,
+      "latency_ms": 3,
       "source_hash": "e5d9f0fd0328be0e"
     },
     {
@@ -503,10 +580,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 46,
+      "sequence_number": 53,
       "screen_state_id": "default",
-      "latency_ms": 5,
-      "source_hash": "5e8154d90dcd9603"
+      "latency_ms": 11,
+      "source_hash": "e7d408826330ba64"
     },
     {
       "control_id": "nav.check",
@@ -514,9 +591,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 47,
+      "sequence_number": 54,
       "screen_state_id": "default",
-      "latency_ms": 8,
+      "latency_ms": 19,
       "source_hash": "6dd3fd62634bb141"
     },
     {
@@ -525,9 +602,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 48,
+      "sequence_number": 55,
       "screen_state_id": "default",
-      "latency_ms": 6,
+      "latency_ms": 9,
       "source_hash": "b41c0900db943ffe"
     },
     {
@@ -536,9 +613,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 49,
+      "sequence_number": 56,
       "screen_state_id": "default",
-      "latency_ms": 4,
+      "latency_ms": 5,
       "source_hash": "6dd3fd62634bb141"
     },
     {
@@ -547,10 +624,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 50,
+      "sequence_number": 57,
       "screen_state_id": "default",
-      "latency_ms": 4,
-      "source_hash": "6b743dc8ec3b860f"
+      "latency_ms": 2,
+      "source_hash": "325e996ecb4dd5f6"
     },
     {
       "control_id": "confirm.proceed",
@@ -558,7 +635,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 51,
+      "sequence_number": 58,
       "screen_state_id": "default",
       "latency_ms": 2,
       "source_hash": "9fe844f602a16836"
@@ -569,7 +646,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 52,
+      "sequence_number": 59,
       "screen_state_id": "default",
       "latency_ms": 4,
       "source_hash": "5d12e3d0a03be694"
@@ -580,10 +657,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 53,
+      "sequence_number": 60,
       "screen_state_id": "default",
-      "latency_ms": 2,
-      "source_hash": "b5cb0dd9c0a70645"
+      "latency_ms": 3,
+      "source_hash": "cc3173bb22d984ac"
     },
     {
       "control_id": "programs.filter",
@@ -591,9 +668,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 54,
+      "sequence_number": 61,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 3,
       "source_hash": "331237f0516e2869"
     },
     {
@@ -602,9 +679,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 55,
+      "sequence_number": 62,
       "screen_state_id": "default",
-      "latency_ms": 1,
+      "latency_ms": 3,
       "source_hash": "570e82e7b91977af"
     },
     {
@@ -613,9 +690,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 56,
+      "sequence_number": 63,
       "screen_state_id": "default",
-      "latency_ms": 1,
+      "latency_ms": 2,
       "source_hash": "28c8959fcb1f6440"
     },
     {
@@ -624,9 +701,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 57,
+      "sequence_number": 64,
       "screen_state_id": "default",
-      "latency_ms": 1,
+      "latency_ms": 3,
       "source_hash": "55d6c3c3b0e99a25"
     },
     {
@@ -635,9 +712,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 58,
+      "sequence_number": 65,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 3,
       "source_hash": "55d6c3c3b0e99a25"
     },
     {
@@ -646,9 +723,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 59,
+      "sequence_number": 66,
       "screen_state_id": "default",
-      "latency_ms": 1,
+      "latency_ms": 4,
       "source_hash": "2288c00bcec3b119"
     },
     {
@@ -657,9 +734,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 60,
+      "sequence_number": 67,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 3,
       "source_hash": "273ce944a862a5d2"
     },
     {
@@ -668,9 +745,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 61,
+      "sequence_number": 68,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 5,
       "source_hash": "f2d2568f0b1ff152"
     },
     {
@@ -679,10 +756,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 62,
+      "sequence_number": 69,
       "screen_state_id": "default",
-      "latency_ms": 4,
-      "source_hash": "b5cb0dd9c0a70645"
+      "latency_ms": 5,
+      "source_hash": "cc3173bb22d984ac"
     },
     {
       "control_id": "programs.scan_all",
@@ -690,9 +767,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 63,
+      "sequence_number": 70,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 6,
       "source_hash": "3bfbe63a954b63a1"
     },
     {
@@ -701,9 +778,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 64,
+      "sequence_number": 71,
       "screen_state_id": "default",
-      "latency_ms": 1,
+      "latency_ms": 3,
       "source_hash": "fafcdbaf69bf2f6f"
     },
     {
@@ -712,7 +789,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 65,
+      "sequence_number": 72,
       "screen_state_id": "default",
       "latency_ms": 4,
       "source_hash": "ca8580cf703a31da"
@@ -723,9 +800,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 66,
+      "sequence_number": 73,
       "screen_state_id": "default",
-      "latency_ms": 4,
+      "latency_ms": 7,
       "source_hash": "96fa380d19c5948b"
     },
     {
@@ -734,9 +811,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 67,
+      "sequence_number": 74,
       "screen_state_id": "default",
-      "latency_ms": 7,
+      "latency_ms": 5,
       "source_hash": "6dd3fd62634bb141"
     },
     {
@@ -745,9 +822,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 68,
+      "sequence_number": 75,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 4,
       "source_hash": "efd17d13ae69486f"
     },
     {
@@ -756,9 +833,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 69,
+      "sequence_number": 76,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 4,
       "source_hash": "6dd3fd62634bb141"
     },
     {
@@ -767,7 +844,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 70,
+      "sequence_number": 77,
       "screen_state_id": "default",
       "latency_ms": 2,
       "source_hash": "1d98f8d3a44e1b83"
@@ -778,7 +855,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 71,
+      "sequence_number": 78,
       "screen_state_id": "default",
       "latency_ms": 4,
       "source_hash": "1d98f8d3a44e1b83"
@@ -789,9 +866,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 72,
+      "sequence_number": 79,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 3,
       "source_hash": "f0538275691b163f"
     },
     {
@@ -800,7 +877,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 73,
+      "sequence_number": 80,
       "screen_state_id": "default",
       "latency_ms": 1,
       "source_hash": "f0538275691b163f"
@@ -811,7 +888,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 74,
+      "sequence_number": 81,
       "screen_state_id": "default",
       "latency_ms": 1,
       "source_hash": "fd2ef7bd52362664"
@@ -822,9 +899,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 75,
+      "sequence_number": 82,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 3,
       "source_hash": "c194286c5ec4de60"
     },
     {
@@ -833,10 +910,21 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 76,
+      "sequence_number": 83,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 4,
       "source_hash": "a9f90a1d8e31a02a"
+    },
+    {
+      "control_id": "net.unlock_session",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 84,
+      "screen_state_id": "default",
+      "latency_ms": 4,
+      "source_hash": "66e35ff468a9539c"
     },
     {
       "control_id": "net.program_search",
@@ -844,21 +932,43 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 77,
+      "sequence_number": 85,
       "screen_state_id": "default",
-      "latency_ms": 4,
-      "source_hash": "9f6dc7f82a589649"
+      "latency_ms": 6,
+      "source_hash": "1c464ea424ed785c"
     },
     {
-      "control_id": "net.installed_select",
-      "input_kind": "keyboard",
+      "control_id": "net.select_all_apps",
+      "input_kind": "mouse",
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 78,
+      "sequence_number": 86,
       "screen_state_id": "default",
       "latency_ms": 4,
-      "source_hash": "b939b1eadf37cef0"
+      "source_hash": "9ab7fcbf3110fd56"
+    },
+    {
+      "control_id": "net.program_checkbox",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 87,
+      "screen_state_id": "default",
+      "latency_ms": 3,
+      "source_hash": "cb4422e8b8fa03e5"
+    },
+    {
+      "control_id": "net.program_checkbox",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 88,
+      "screen_state_id": "default",
+      "latency_ms": 2,
+      "source_hash": "cb4422e8b8fa03e5"
     },
     {
       "control_id": "net.browse_btn",
@@ -866,9 +976,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 79,
+      "sequence_number": 89,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 1,
       "source_hash": "013fa62357af0ceb"
     },
     {
@@ -877,10 +987,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 80,
+      "sequence_number": 90,
       "screen_state_id": "default",
-      "latency_ms": 2,
-      "source_hash": "98e37433aaf908a5"
+      "latency_ms": 1,
+      "source_hash": "0cacb1b7d31b6e0d"
     },
     {
       "control_id": "net.medium_select",
@@ -888,21 +998,76 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 81,
+      "sequence_number": 91,
       "screen_state_id": "default",
-      "latency_ms": 3,
-      "source_hash": "d26e4f516d86af1f"
+      "latency_ms": 2,
+      "source_hash": "fe4e6883c161fa4b"
     },
     {
-      "control_id": "net.duration_select",
+      "control_id": "duration.preset_1h",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 92,
+      "screen_state_id": "default",
+      "latency_ms": 2,
+      "source_hash": "8af039fc0c37fb2d"
+    },
+    {
+      "control_id": "duration.preset_forever",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 93,
+      "screen_state_id": "default",
+      "latency_ms": 3,
+      "source_hash": "a6334fb9aa1b9c88"
+    },
+    {
+      "control_id": "duration.preset_10m",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 94,
+      "screen_state_id": "default",
+      "latency_ms": 4,
+      "source_hash": "b2004d93ba3aaacc"
+    },
+    {
+      "control_id": "duration.unit",
       "input_kind": "keyboard",
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 82,
+      "sequence_number": 95,
       "screen_state_id": "default",
-      "latency_ms": 1,
-      "source_hash": "45e02a315349466c"
+      "latency_ms": 2,
+      "source_hash": "570810054b7fb8ce"
+    },
+    {
+      "control_id": "duration.amount",
+      "input_kind": "keyboard",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 96,
+      "screen_state_id": "default",
+      "latency_ms": 4,
+      "source_hash": "d590e4c7103c4dd4"
+    },
+    {
+      "control_id": "net.combined_admin",
+      "input_kind": "keyboard",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 97,
+      "screen_state_id": "default",
+      "latency_ms": 4,
+      "source_hash": "3a132529d6d60c0b"
     },
     {
       "control_id": "net.temp_block",
@@ -910,10 +1075,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 83,
+      "sequence_number": 98,
       "screen_state_id": "default",
       "latency_ms": 2,
-      "source_hash": "6be863732fffff08"
+      "source_hash": "e134b10d77125f29"
     },
     {
       "control_id": "net.temp_allow",
@@ -921,10 +1086,21 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 84,
+      "sequence_number": 99,
+      "screen_state_id": "default",
+      "latency_ms": 1,
+      "source_hash": "74fca5fa3cdf8592"
+    },
+    {
+      "control_id": "net.combined_admin",
+      "input_kind": "keyboard",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 100,
       "screen_state_id": "default",
       "latency_ms": 2,
-      "source_hash": "737fb7ae237dbbb8"
+      "source_hash": "3a132529d6d60c0b"
     },
     {
       "control_id": "net.apply_block",
@@ -932,10 +1108,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 85,
+      "sequence_number": 101,
       "screen_state_id": "default",
-      "latency_ms": 4,
-      "source_hash": "eed341f7f248ee53"
+      "latency_ms": 2,
+      "source_hash": "d79fa3fecb61e014"
     },
     {
       "control_id": "net.rule_search",
@@ -943,10 +1119,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 86,
+      "sequence_number": 102,
       "screen_state_id": "default",
       "latency_ms": 3,
-      "source_hash": "daa49b91d67c79b8"
+      "source_hash": "0ec350d8ad490060"
     },
     {
       "control_id": "net.rule_filter",
@@ -954,10 +1130,65 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 87,
+      "sequence_number": 103,
       "screen_state_id": "default",
-      "latency_ms": 1,
-      "source_hash": "65cb4961dfcb5d82"
+      "latency_ms": 2,
+      "source_hash": "41c40c7b4e2dc063"
+    },
+    {
+      "control_id": "net.select_all_rules",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 104,
+      "screen_state_id": "default",
+      "latency_ms": 2,
+      "source_hash": "219241ddb7b88d94"
+    },
+    {
+      "control_id": "net.rule_checkbox",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 105,
+      "screen_state_id": "default",
+      "latency_ms": 4,
+      "source_hash": "89a1fbeb2a4c1e9d"
+    },
+    {
+      "control_id": "net.rule_checkbox",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 106,
+      "screen_state_id": "default",
+      "latency_ms": 2,
+      "source_hash": "89a1fbeb2a4c1e9d"
+    },
+    {
+      "control_id": "net.batch_disable",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 107,
+      "screen_state_id": "default",
+      "latency_ms": 2,
+      "source_hash": "c393e3a8d2aacb43"
+    },
+    {
+      "control_id": "net.batch_enable",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 108,
+      "screen_state_id": "default",
+      "latency_ms": 3,
+      "source_hash": "680d65953190a424"
     },
     {
       "control_id": "net.rule_temp_allow",
@@ -965,10 +1196,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 88,
+      "sequence_number": 109,
       "screen_state_id": "default",
-      "latency_ms": 1,
-      "source_hash": "ee5b70d7182ddb22"
+      "latency_ms": 2,
+      "source_hash": "c40f82872bd5b4c0"
     },
     {
       "control_id": "net.toggle_rule",
@@ -976,9 +1207,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 89,
+      "sequence_number": 110,
       "screen_state_id": "default",
-      "latency_ms": 1,
+      "latency_ms": 2,
       "source_hash": "47470d1af75df4f3"
     },
     {
@@ -987,10 +1218,21 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 90,
+      "sequence_number": 111,
+      "screen_state_id": "default",
+      "latency_ms": 2,
+      "source_hash": "4fbfbeff469668a8"
+    },
+    {
+      "control_id": "net.batch_remove",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 112,
       "screen_state_id": "default",
       "latency_ms": 1,
-      "source_hash": "4fbfbeff469668a8"
+      "source_hash": "7003e2ddd96c8a7f"
     },
     {
       "control_id": "net.refresh",
@@ -998,10 +1240,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 91,
+      "sequence_number": 113,
       "screen_state_id": "default",
-      "latency_ms": 1,
-      "source_hash": "6318ed5832723639"
+      "latency_ms": 2,
+      "source_hash": "845fd2ae8495b58b"
     },
     {
       "control_id": "net.panic_btn",
@@ -1009,9 +1251,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 92,
+      "sequence_number": 114,
       "screen_state_id": "default",
-      "latency_ms": 1,
+      "latency_ms": 4,
       "source_hash": "70b7785758844452"
     },
     {
@@ -1020,9 +1262,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 93,
+      "sequence_number": 115,
       "screen_state_id": "default",
-      "latency_ms": 1,
+      "latency_ms": 2,
       "source_hash": "9fe844f602a16836"
     },
     {
@@ -1031,9 +1273,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 94,
+      "sequence_number": 116,
       "screen_state_id": "default",
-      "latency_ms": 1,
+      "latency_ms": 2,
       "source_hash": "78b20881a18ef6ff"
     },
     {
@@ -1042,10 +1284,43 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 95,
+      "sequence_number": 117,
       "screen_state_id": "default",
-      "latency_ms": 5,
+      "latency_ms": 7,
       "source_hash": "60d6868c66f4df7b"
+    },
+    {
+      "control_id": "admin.lock_session",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 118,
+      "screen_state_id": "default",
+      "latency_ms": 4,
+      "source_hash": "dfc3bed1857204cc"
+    },
+    {
+      "control_id": "sidebar.unlock_admin",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 119,
+      "screen_state_id": "default",
+      "latency_ms": 7,
+      "source_hash": "b9500e2ac5014ab5"
+    },
+    {
+      "control_id": "admin.lock_session",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 120,
+      "screen_state_id": "default",
+      "latency_ms": 3,
+      "source_hash": "dfc3bed1857204cc"
     },
     {
       "control_id": "admin.elevate",
@@ -1053,10 +1328,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 96,
+      "sequence_number": 121,
       "screen_state_id": "default",
-      "latency_ms": 2,
-      "source_hash": "969d9783a3d81b3d"
+      "latency_ms": 3,
+      "source_hash": "0e3d5ab63e0e097e"
     },
     {
       "control_id": "admin.refresh",
@@ -1064,7 +1339,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 97,
+      "sequence_number": 122,
       "screen_state_id": "default",
       "latency_ms": 2,
       "source_hash": "2db122dcbff38a46"
@@ -1075,21 +1350,43 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 98,
+      "sequence_number": 123,
       "screen_state_id": "default",
-      "latency_ms": 2,
-      "source_hash": "eb08022c41183b8e"
+      "latency_ms": 4,
+      "source_hash": "0a0729e90b1fe816"
     },
     {
-      "control_id": "admin.installed_select",
-      "input_kind": "keyboard",
+      "control_id": "admin.select_all_programs",
+      "input_kind": "mouse",
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 99,
+      "sequence_number": 124,
       "screen_state_id": "default",
       "latency_ms": 3,
-      "source_hash": "6a5d5ca7b4d5fb47"
+      "source_hash": "e32d9b58234f8a2f"
+    },
+    {
+      "control_id": "admin.program_checkbox",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 125,
+      "screen_state_id": "default",
+      "latency_ms": 5,
+      "source_hash": "f650f8ab83cb1755"
+    },
+    {
+      "control_id": "admin.program_checkbox",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 126,
+      "screen_state_id": "default",
+      "latency_ms": 2,
+      "source_hash": "f650f8ab83cb1755"
     },
     {
       "control_id": "admin.grant_browse",
@@ -1097,9 +1394,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 100,
+      "sequence_number": 127,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 1,
       "source_hash": "9a0d821259b0800d"
     },
     {
@@ -1108,21 +1405,21 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 101,
+      "sequence_number": 128,
       "screen_state_id": "default",
       "latency_ms": 1,
-      "source_hash": "a764042a2d758558"
+      "source_hash": "85a2567b63086fbf"
     },
     {
-      "control_id": "admin.grant_duration",
+      "control_id": "admin.combined_net",
       "input_kind": "keyboard",
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 102,
+      "sequence_number": 129,
       "screen_state_id": "default",
-      "latency_ms": 1,
-      "source_hash": "97bcf8cc0a9f6700"
+      "latency_ms": 2,
+      "source_hash": "049682e8cb8dda85"
     },
     {
       "control_id": "admin.launch_elevated",
@@ -1130,9 +1427,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 103,
+      "sequence_number": 130,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 1,
       "source_hash": "f855b164928ed8b3"
     },
     {
@@ -1141,21 +1438,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 104,
+      "sequence_number": 131,
       "screen_state_id": "default",
       "latency_ms": 1,
-      "source_hash": "6fa53fab6e620429"
-    },
-    {
-      "control_id": "admin.revoke_duration",
-      "input_kind": "keyboard",
-      "trusted": true,
-      "control_state": "enabled",
-      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 105,
-      "screen_state_id": "default",
-      "latency_ms": 1,
-      "source_hash": "c6d12d2fe1a57129"
+      "source_hash": "b86328ca65cc76b1"
     },
     {
       "control_id": "admin.holder_search",
@@ -1163,10 +1449,54 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 106,
+      "sequence_number": 132,
+      "screen_state_id": "default",
+      "latency_ms": 1,
+      "source_hash": "8b371a992b888c0f"
+    },
+    {
+      "control_id": "admin.select_all_holders",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 133,
+      "screen_state_id": "default",
+      "latency_ms": 1,
+      "source_hash": "11686a34c29b0154"
+    },
+    {
+      "control_id": "admin.holder_checkbox",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 134,
+      "screen_state_id": "default",
+      "latency_ms": 3,
+      "source_hash": "efb131ca7719667d"
+    },
+    {
+      "control_id": "admin.holder_checkbox",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 135,
+      "screen_state_id": "default",
+      "latency_ms": 1,
+      "source_hash": "efb131ca7719667d"
+    },
+    {
+      "control_id": "admin.revoke_selected",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 136,
       "screen_state_id": "default",
       "latency_ms": 2,
-      "source_hash": "b87bac5587151e05"
+      "source_hash": "c3d6232d287fc491"
     },
     {
       "control_id": "admin.restore_btn",
@@ -1174,7 +1504,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 107,
+      "sequence_number": 137,
       "screen_state_id": "default",
       "latency_ms": 1,
       "source_hash": "6a305fee1ca37075"
@@ -1185,9 +1515,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 108,
+      "sequence_number": 138,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 1,
       "source_hash": "1dff75bb96bfcdae"
     },
     {
@@ -1196,10 +1526,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 109,
+      "sequence_number": 139,
       "screen_state_id": "default",
-      "latency_ms": 2,
-      "source_hash": "384203cfb6a09bd3"
+      "latency_ms": 1,
+      "source_hash": "ed2b4efa21240276"
     },
     {
       "control_id": "admin.freeze_btn",
@@ -1207,7 +1537,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 110,
+      "sequence_number": 140,
       "screen_state_id": "default",
       "latency_ms": 2,
       "source_hash": "727e53783fb7c2ff"
@@ -1218,9 +1548,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 111,
+      "sequence_number": 141,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 1,
       "source_hash": "9fe844f602a16836"
     },
     {
@@ -1229,9 +1559,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 112,
+      "sequence_number": 142,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 1,
       "source_hash": "2f899520f298b9ee"
     },
     {
@@ -1240,9 +1570,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 113,
+      "sequence_number": 143,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 2,
       "source_hash": "9fe844f602a16836"
     },
     {
@@ -1251,9 +1581,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 114,
+      "sequence_number": 144,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 4,
       "source_hash": "5c320f562e27612a"
     },
     {
@@ -1262,10 +1592,43 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 115,
+      "sequence_number": 145,
       "screen_state_id": "default",
-      "latency_ms": 3,
-      "source_hash": "7ea75c8253c3c9a5"
+      "latency_ms": 4,
+      "source_hash": "b0ce26ee8ec5c11f"
+    },
+    {
+      "control_id": "sandbox.select_all_apps",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 146,
+      "screen_state_id": "default",
+      "latency_ms": 4,
+      "source_hash": "d91585fd2c3ea7e4"
+    },
+    {
+      "control_id": "sandbox.program_checkbox",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 147,
+      "screen_state_id": "default",
+      "latency_ms": 4,
+      "source_hash": "08835aa8c923d073"
+    },
+    {
+      "control_id": "sandbox.program_checkbox",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 148,
+      "screen_state_id": "default",
+      "latency_ms": 4,
+      "source_hash": "08835aa8c923d073"
     },
     {
       "control_id": "sandbox.browse_btn",
@@ -1273,21 +1636,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 116,
-      "screen_state_id": "default",
-      "latency_ms": 3,
-      "source_hash": "40016649e3880d4b"
-    },
-    {
-      "control_id": "sandbox.installed_select",
-      "input_kind": "keyboard",
-      "trusted": true,
-      "control_state": "enabled",
-      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 117,
+      "sequence_number": 149,
       "screen_state_id": "default",
       "latency_ms": 2,
-      "source_hash": "9ff01a5bf57d89f1"
+      "source_hash": "40016649e3880d4b"
     },
     {
       "control_id": "sandbox.app_name",
@@ -1295,10 +1647,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 118,
+      "sequence_number": 150,
       "screen_state_id": "default",
-      "latency_ms": 1,
-      "source_hash": "ba7208e2cd9e6d47"
+      "latency_ms": 3,
+      "source_hash": "b6820e0d5933fe3d"
     },
     {
       "control_id": "sandbox.launch_btn",
@@ -1306,10 +1658,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 119,
+      "sequence_number": 151,
       "screen_state_id": "default",
       "latency_ms": 4,
-      "source_hash": "204fa710289af22f"
+      "source_hash": "d7e537df639942af"
     },
     {
       "control_id": "sandbox.exe_input",
@@ -1317,10 +1669,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 120,
+      "sequence_number": 152,
       "screen_state_id": "default",
-      "latency_ms": 7,
-      "source_hash": "4849dddb0b1a2680"
+      "latency_ms": 5,
+      "source_hash": "589ffeab85179acf"
     },
     {
       "control_id": "sandbox.preset_select",
@@ -1328,10 +1680,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 121,
+      "sequence_number": 153,
       "screen_state_id": "default",
-      "latency_ms": 4,
-      "source_hash": "960286520ca4511d"
+      "latency_ms": 2,
+      "source_hash": "ea23a7aa1a46fbe3"
     },
     {
       "control_id": "numeric.input",
@@ -1339,9 +1691,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 122,
+      "sequence_number": 154,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 1,
       "source_hash": "012140969c2049a5"
     },
     {
@@ -1350,10 +1702,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 123,
+      "sequence_number": 155,
       "screen_state_id": "default",
       "latency_ms": 1,
-      "source_hash": "6d6e35be07f79596"
+      "source_hash": "f60a8ab383ed8806"
     },
     {
       "control_id": "sandbox.allow_child",
@@ -1361,10 +1713,54 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 124,
+      "sequence_number": 156,
       "screen_state_id": "default",
       "latency_ms": 2,
-      "source_hash": "1df886d7e39deb5c"
+      "source_hash": "7e0d4c67878f99da"
+    },
+    {
+      "control_id": "sandbox.allow_clipboard",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 157,
+      "screen_state_id": "default",
+      "latency_ms": 4,
+      "source_hash": "8be197873d70c8f0"
+    },
+    {
+      "control_id": "sandbox.allow_camera_mic",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 158,
+      "screen_state_id": "default",
+      "latency_ms": 2,
+      "source_hash": "18c45269de40bafe"
+    },
+    {
+      "control_id": "sandbox.allow_devices",
+      "input_kind": "mouse",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 159,
+      "screen_state_id": "default",
+      "latency_ms": 1,
+      "source_hash": "7d7a506fa5a20af3"
+    },
+    {
+      "control_id": "sandbox.shared_folder",
+      "input_kind": "keyboard",
+      "trusted": true,
+      "control_state": "enabled",
+      "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
+      "sequence_number": 160,
+      "screen_state_id": "default",
+      "latency_ms": 1,
+      "source_hash": "f01adbc58b2aee84"
     },
     {
       "control_id": "sandbox.create_shortcut",
@@ -1372,10 +1768,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 125,
+      "sequence_number": 161,
       "screen_state_id": "default",
-      "latency_ms": 1,
-      "source_hash": "7d6d0f3540257f72"
+      "latency_ms": 2,
+      "source_hash": "220ed1169ca61391"
     },
     {
       "control_id": "sandbox.try_ifeo",
@@ -1383,10 +1779,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 126,
+      "sequence_number": 162,
       "screen_state_id": "default",
       "latency_ms": 1,
-      "source_hash": "8cc4d98d5b7c1571"
+      "source_hash": "4eb76771e23c9eb6"
     },
     {
       "control_id": "sandbox.save_rule_btn",
@@ -1394,10 +1790,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 127,
+      "sequence_number": 163,
       "screen_state_id": "default",
-      "latency_ms": 2,
-      "source_hash": "cbc24e961a62d48f"
+      "latency_ms": 1,
+      "source_hash": "0fd0ef443d3d1e3c"
     },
     {
       "control_id": "sandbox.rule_launch",
@@ -1405,7 +1801,7 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 128,
+      "sequence_number": 164,
       "screen_state_id": "default",
       "latency_ms": 1,
       "source_hash": "f6809dd8e789ac47"
@@ -1416,9 +1812,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 129,
+      "sequence_number": 165,
       "screen_state_id": "default",
-      "latency_ms": 1,
+      "latency_ms": 2,
       "source_hash": "081a98fab5625c99"
     },
     {
@@ -1427,9 +1823,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 130,
+      "sequence_number": 166,
       "screen_state_id": "default",
-      "latency_ms": 3,
+      "latency_ms": 2,
       "source_hash": "dbaf0c8017bdfd72"
     },
     {
@@ -1438,9 +1834,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 131,
+      "sequence_number": 167,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 3,
       "source_hash": "a264d9b732b0f078"
     },
     {
@@ -1449,9 +1845,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 132,
+      "sequence_number": 168,
       "screen_state_id": "default",
-      "latency_ms": 6,
+      "latency_ms": 2,
       "source_hash": "e7baf19a197359d0"
     },
     {
@@ -1460,10 +1856,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 133,
+      "sequence_number": 169,
       "screen_state_id": "default",
-      "latency_ms": 2,
-      "source_hash": "ca66c3ad8e0292f2"
+      "latency_ms": 6,
+      "source_hash": "86b7d6ac1dbb958d"
     },
     {
       "control_id": "quarantine.add_btn",
@@ -1471,9 +1867,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 134,
+      "sequence_number": 170,
       "screen_state_id": "default",
-      "latency_ms": 2,
+      "latency_ms": 3,
       "source_hash": "555b4bd63a991da5"
     },
     {
@@ -1482,9 +1878,9 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 135,
+      "sequence_number": 171,
       "screen_state_id": "default",
-      "latency_ms": 11,
+      "latency_ms": 4,
       "source_hash": "a0ad436e9706ab2b"
     },
     {
@@ -1493,10 +1889,10 @@
       "trusted": true,
       "control_state": "enabled",
       "test_node_id": "apps/web/scripts/verify-ui.mjs::runWithCdp",
-      "sequence_number": 136,
+      "sequence_number": 172,
       "screen_state_id": "default",
-      "latency_ms": 2,
-      "source_hash": "9a2be11b93fe11a7"
+      "latency_ms": 5,
+      "source_hash": "22290469de7dd542"
     }
   ],
   "cases": [],

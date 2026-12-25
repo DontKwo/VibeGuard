@@ -2,6 +2,7 @@
 
 pub mod admin_ctrl;
 pub mod elevation;
+pub mod external_tools;
 pub mod network;
 pub mod process_ctrl;
 pub mod resolve;

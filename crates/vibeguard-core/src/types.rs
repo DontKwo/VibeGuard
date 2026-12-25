@@ -150,6 +150,109 @@ pub struct VirtualEntry {
     pub data: Vec<u8>,
 }
 
+/// User-selectable scan thoroughness preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanDepth {
+    Quick,
+    Medium,
+    Deep,
+    Custom,
+}
+
+/// Per-tool outcome recorded inside each scan report for clear user visibility.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCheckResult {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub status: String,
+    pub summary: String,
+}
+
+/// Configurable selection of built-in analyzers and external checks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanToolConfig {
+    pub depth: ScanDepth,
+    #[serde(default = "default_true")]
+    pub use_yara: bool,
+    #[serde(default = "default_true")]
+    pub use_binary_audit: bool,
+    #[serde(default = "default_true")]
+    pub use_archive_unpack: bool,
+    #[serde(default = "default_true")]
+    pub use_secret_audit: bool,
+    #[serde(default = "default_true")]
+    pub use_authenticode: bool,
+    #[serde(default = "default_true")]
+    pub use_defender_cli: bool,
+    #[serde(default = "default_true")]
+    pub use_clamav_cli: bool,
+    #[serde(default)]
+    pub use_circl_hashlookup: bool,
+    #[serde(default)]
+    pub use_osv_dev: bool,
+    #[serde(default)]
+    pub use_virustotal: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for ScanToolConfig {
+    fn default() -> Self {
+        Self::from_depth(ScanDepth::Medium)
+    }
+}
+
+impl ScanToolConfig {
+    /// Builds a preset configuration for Quick, Medium, or Deep scans.
+    pub fn from_depth(depth: ScanDepth) -> Self {
+        match depth {
+            ScanDepth::Quick => Self {
+                depth,
+                use_yara: true,
+                use_binary_audit: true,
+                use_archive_unpack: false,
+                use_secret_audit: false,
+                use_authenticode: false,
+                use_defender_cli: false,
+                use_clamav_cli: false,
+                use_circl_hashlookup: false,
+                use_osv_dev: false,
+                use_virustotal: false,
+            },
+            ScanDepth::Medium | ScanDepth::Custom => Self {
+                depth,
+                use_yara: true,
+                use_binary_audit: true,
+                use_archive_unpack: true,
+                use_secret_audit: true,
+                use_authenticode: true,
+                use_defender_cli: true,
+                use_clamav_cli: true,
+                use_circl_hashlookup: false,
+                use_osv_dev: false,
+                use_virustotal: false,
+            },
+            ScanDepth::Deep => Self {
+                depth,
+                use_yara: true,
+                use_binary_audit: true,
+                use_archive_unpack: true,
+                use_secret_audit: true,
+                use_authenticode: true,
+                use_defender_cli: true,
+                use_clamav_cli: true,
+                use_circl_hashlookup: true,
+                use_osv_dev: true,
+                use_virustotal: true,
+            },
+        }
+    }
+}
+
 /// Complete structured analysis result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanReport {
@@ -168,4 +271,6 @@ pub struct ScanReport {
     pub engine_profile: EngineProfile,
     pub origin_hint: Option<String>,
     pub build_files_detected: Vec<String>,
+    #[serde(default)]
+    pub tool_checks: Vec<ToolCheckResult>,
 }

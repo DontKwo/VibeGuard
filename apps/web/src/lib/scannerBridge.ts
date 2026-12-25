@@ -1,5 +1,8 @@
+import { defaultScanToolConfig } from "../strings";
 import type {
   AdminSnapshot,
+  BatchAdminRevokeItem,
+  ExternalToolAvailability,
   ExtrasSnapshot,
   InstalledAppCandidate,
   PlatformCapability,
@@ -7,8 +10,10 @@ import type {
   SandboxAppRule,
   SandboxInfo,
   SaveSandboxAppInput,
+  SaveSandboxGroupInput,
   SavedSandboxAppResult,
   ScanReport,
+  ScanToolConfig,
   SystemFirewallRule,
   VirtualFileInput,
   VirusTotalReview,
@@ -19,22 +24,29 @@ const VT_STORAGE_KEY = "vibeguard_vt_api_key";
 
 export interface RuntimeBridge {
   mode: "browser" | "desktop";
-  scanBytes(name: string, bytes: Uint8Array): Promise<ScanReport>;
-  scanLargeBrowserFile(file: File): Promise<ScanReport>;
-  scanPath(path: string): Promise<ScanReport>;
+  scanBytes(name: string, bytes: Uint8Array, config?: ScanToolConfig): Promise<ScanReport>;
+  scanLargeBrowserFile(file: File, config?: ScanToolConfig): Promise<ScanReport>;
+  scanPath(path: string, config?: ScanToolConfig): Promise<ScanReport>;
   scanUrl(url: string): Promise<ScanReport>;
-  scanTree(rootName: string, entries: VirtualFileInput[]): Promise<ScanReport>;
+  scanTree(rootName: string, entries: VirtualFileInput[], config?: ScanToolConfig): Promise<ScanReport>;
+  getExternalTools(): Promise<ExternalToolAvailability[]>;
   openExternalUrl(url: string): Promise<void>;
   getCapabilities(): Promise<PlatformCapability[]>;
   applyNetworkBlock(ruleId: string, appPath: string, medium: string, durationSecs?: number | null): Promise<string>;
+  applyNetworkBlockBatch(appPaths: string[], medium: string, durationSecs?: number | null): Promise<string>;
   applyTempAllow(ruleId: string, appPath: string, durationSecs?: number | null): Promise<string>;
+  applyTempAllowBatch(appPaths: string[], durationSecs?: number | null): Promise<string>;
   clearNetworkBlock(ruleId: string): Promise<string>;
   listNetworkRules(): Promise<SystemFirewallRule[]>;
   toggleOsFirewallRule(ruleName: string, enable: boolean): Promise<string>;
+  batchMutateOsFirewallRules(ruleNames: string[], mode: "enable" | "disable" | "remove"): Promise<string>;
   removeOsFirewallRule(ruleName: string, policyId?: string | null): Promise<string>;
   setPanicLockdown(enable: boolean): Promise<string>;
   mutateGroup(action: "freeze" | "resume" | "stop", pids: number[]): Promise<number>;
   getAdminSnapshot(): Promise<AdminSnapshot>;
+  getAdminSessionStatus(): Promise<boolean>;
+  unlockAdminSession(): Promise<void>;
+  lockAdminSession(): Promise<void>;
   revokeAdminHolder(
     kind: string,
     scope: string,
@@ -42,11 +54,33 @@ export interface RuntimeBridge {
     pid?: number | null,
     durationSecs?: number | null,
   ): Promise<string>;
+  revokeAdminBatch(items: BatchAdminRevokeItem[], durationSecs?: number | null): Promise<string>;
   restoreAdminHolder(overrideId: string, kind: string, scope: string, target: string): Promise<string>;
   grantAdminTemp(exePath: string, durationSecs?: number | null, launchNow?: boolean): Promise<string>;
+  grantAdminBatch(exePaths: string[], durationSecs?: number | null): Promise<string>;
+  applyCombinedAppAccess(
+    appPaths: string[],
+    networkAction: "none" | "block" | "allow",
+    medium: string,
+    adminAction: "none" | "grant" | "revoke",
+    durationSecs?: number | null,
+  ): Promise<string>;
   requestAppElevation(): Promise<void>;
   getSandboxInfo(): Promise<SandboxInfo>;
-  launchSandboxed(executable: string, preset: string, allowNetwork: boolean): Promise<number>;
+  launchSandboxed(
+    executable: string,
+    preset: string,
+    allowNetwork: boolean,
+    options?: {
+      allowCameraMic?: boolean;
+      allowClipboard?: boolean;
+      allowChildProcesses?: boolean;
+      allowDevices?: boolean;
+      memoryLimitMb?: number;
+      timeLimitSecs?: number | null;
+      sharedFolder?: string | null;
+    },
+  ): Promise<number>;
   getExtrasSnapshot(): Promise<ExtrasSnapshot>;
   quarantineFile(path: string, reason: string): Promise<QuarantineRecord>;
   restoreQuarantine(id: string): Promise<string>;
@@ -60,6 +94,7 @@ export interface RuntimeBridge {
   listInstalledApps(): Promise<InstalledAppCandidate[]>;
   listSandboxApps(): Promise<SandboxAppRule[]>;
   saveSandboxApp(input: SaveSandboxAppInput): Promise<SavedSandboxAppResult>;
+  saveSandboxGroup(input: SaveSandboxGroupInput): Promise<string>;
   removeSandboxApp(id: string): Promise<void>;
   launchSandboxApp(id: string): Promise<number>;
 }
@@ -123,25 +158,110 @@ class BrowserWorkerBridge implements RuntimeBridge {
     });
   }
 
-  public scanBytes(name: string, bytes: Uint8Array): Promise<ScanReport> {
+  public scanBytes(name: string, bytes: Uint8Array, config?: ScanToolConfig): Promise<ScanReport> {
     const copy = new Uint8Array(bytes);
-    return this.callWorker<ScanReport>({ op: "scan_bytes", name, bytes: copy }, [copy.buffer]);
+    return this.callWorker<ScanReport>(
+      { op: "scan_bytes", name, bytes: copy, config: config || defaultScanToolConfig("medium") },
+      [copy.buffer],
+    );
   }
 
-  public scanLargeBrowserFile(file: File): Promise<ScanReport> {
-    return this.callWorker<ScanReport>({ op: "scan_large_file", name: file.name, file });
+  public scanLargeBrowserFile(file: File, config?: ScanToolConfig): Promise<ScanReport> {
+    return this.callWorker<ScanReport>({
+      op: "scan_large_file",
+      name: file.name,
+      file,
+      config: config || defaultScanToolConfig("medium"),
+    });
   }
 
   public async scanPath(): Promise<ScanReport> {
-    throw new Error("Scanning local paths directly requires the Desktop app.");
+    throw new Error("Checking local disk paths directly requires the Desktop app.");
   }
 
   public scanUrl(url: string): Promise<ScanReport> {
     return this.callWorker<ScanReport>({ op: "scan_url", url });
   }
 
-  public scanTree(rootName: string, entries: VirtualFileInput[]): Promise<ScanReport> {
-    return this.callWorker<ScanReport>({ op: "scan_tree", rootName, entries });
+  public scanTree(
+    rootName: string,
+    entries: VirtualFileInput[],
+    config?: ScanToolConfig,
+  ): Promise<ScanReport> {
+    return this.callWorker<ScanReport>({
+      op: "scan_tree",
+      rootName,
+      entries,
+      config: config || defaultScanToolConfig("medium"),
+    });
+  }
+
+  public async getExternalTools(): Promise<ExternalToolAvailability[]> {
+    return [
+      {
+        id: "yara_x",
+        label: "Malware Pattern Rules (YARA-X)",
+        description: "Checks files for harmful script patterns and droppers right inside your browser.",
+        category: "local",
+        available: true,
+        requires_network: false,
+        availability_note: "Built in",
+      },
+      {
+        id: "binary_audit",
+        label: "App Structure & Tamper Check",
+        description: "Inspects Windows/Mac/Linux apps and Android APK permissions safely.",
+        category: "local",
+        available: true,
+        requires_network: false,
+        availability_note: "Built in",
+      },
+      {
+        id: "archive_unpack",
+        label: "Archive & Installer Unpacker",
+        description: "Inspects inside ZIP, TAR, and installers without opening them.",
+        category: "local",
+        available: true,
+        requires_network: false,
+        availability_note: "Built in",
+      },
+      {
+        id: "secret_audit",
+        label: "Build Script & Password Leak Check",
+        description: "Finds hidden setup commands and exposed secrets in folders.",
+        category: "local",
+        available: true,
+        requires_network: false,
+        availability_note: "Built in",
+      },
+      {
+        id: "defender_cli",
+        label: "Microsoft Defender Second Opinion",
+        description: "Runs Windows Defender offline definitions on files without modifying them.",
+        category: "local_external",
+        available: false,
+        requires_network: false,
+        availability_note: "Desktop app required",
+      },
+      {
+        id: "clamav_cli",
+        label: "ClamAV Antivirus Engine",
+        description: "Uses open-source ClamAV database if installed.",
+        category: "local_external",
+        available: false,
+        requires_network: false,
+        availability_note: "Desktop app required",
+      },
+      {
+        id: "virustotal",
+        label: "VirusTotal Cloud Check",
+        description: "Creates direct VirusTotal report links (70+ engines) without uploading files.",
+        category: "online",
+        available: true,
+        requires_network: true,
+        availability_note: "Direct report link ready",
+      },
+    ];
   }
 
   public async openExternalUrl(url: string): Promise<void> {
@@ -151,33 +271,41 @@ class BrowserWorkerBridge implements RuntimeBridge {
   public async getCapabilities(): Promise<PlatformCapability[]> {
     return [
       {
-        feature: "Local WebAssembly file, URL, APK, archive, and repo scanning",
+        feature: "Private Browser File, Link, APK & Repo Check",
         level: "partial",
-        reason: "Runs locally in browser memory with zero uploads.",
+        reason: "Runs locally in browser memory with zero file uploads.",
       },
       {
-        feature: "Per-app firewall rules and panic lockdown",
+        feature: "Internet Control & App Blocking",
         level: "impossible",
-        reason: "Browsers cannot inspect or edit operating system firewalls.",
+        reason: "Browsers cannot edit operating system firewall rules.",
       },
       {
-        feature: "Admin elevation control and application sandboxes",
+        feature: "Admin Rights & Safe Sandbox Wrapping",
         level: "impossible",
-        reason: "Browsers are isolated from OS process tokens and sandboxes.",
+        reason: "Desktop app is required to manage Admin permissions and sandboxes.",
       },
     ];
   }
 
   public async applyNetworkBlock(): Promise<string> {
-    throw new Error("Network control requires the Desktop or Android app.");
+    throw new Error("Internet blocking requires the Desktop or Android app.");
+  }
+
+  public async applyNetworkBlockBatch(): Promise<string> {
+    throw new Error("Internet blocking requires the Desktop or Android app.");
   }
 
   public async applyTempAllow(): Promise<string> {
-    throw new Error("Temporary allow requires the Desktop app.");
+    throw new Error("Temporary internet allow requires the Desktop app.");
+  }
+
+  public async applyTempAllowBatch(): Promise<string> {
+    throw new Error("Temporary internet allow requires the Desktop app.");
   }
 
   public async clearNetworkBlock(): Promise<string> {
-    throw new Error("Network control requires the Desktop or Android app.");
+    throw new Error("Internet blocking requires the Desktop or Android app.");
   }
 
   public async listNetworkRules(): Promise<SystemFirewallRule[]> {
@@ -188,12 +316,16 @@ class BrowserWorkerBridge implements RuntimeBridge {
     throw new Error("Firewall rules require the Desktop app.");
   }
 
+  public async batchMutateOsFirewallRules(): Promise<string> {
+    throw new Error("Firewall rules require the Desktop app.");
+  }
+
   public async removeOsFirewallRule(): Promise<string> {
     throw new Error("Firewall rules require the Desktop app.");
   }
 
   public async setPanicLockdown(): Promise<string> {
-    throw new Error("Panic lockdown requires the Desktop or Android app.");
+    throw new Error("Emergency internet shutdown requires the Desktop or Android app.");
   }
 
   public async mutateGroup(): Promise<number> {
@@ -203,13 +335,30 @@ class BrowserWorkerBridge implements RuntimeBridge {
   public async getAdminSnapshot(): Promise<AdminSnapshot> {
     return {
       is_app_elevated: false,
+      session_unlocked: false,
       holders: [],
       startup: [],
-      remediation_note: "Admin inspection requires Desktop.",
+      remediation_note: "Admin controls require the Desktop app.",
     };
   }
 
+  public async getAdminSessionStatus(): Promise<boolean> {
+    return false;
+  }
+
+  public async unlockAdminSession(): Promise<void> {
+    throw new Error("Admin session requires the Desktop app.");
+  }
+
+  public async lockAdminSession(): Promise<void> {
+    // No-op in browser
+  }
+
   public async revokeAdminHolder(): Promise<string> {
+    throw new Error("Admin control requires the Desktop app.");
+  }
+
+  public async revokeAdminBatch(): Promise<string> {
     throw new Error("Admin control requires the Desktop app.");
   }
 
@@ -221,8 +370,16 @@ class BrowserWorkerBridge implements RuntimeBridge {
     throw new Error("Admin control requires the Desktop app.");
   }
 
+  public async grantAdminBatch(): Promise<string> {
+    throw new Error("Admin control requires the Desktop app.");
+  }
+
+  public async applyCombinedAppAccess(): Promise<string> {
+    throw new Error("App access rules require the Desktop app.");
+  }
+
   public async requestAppElevation(): Promise<void> {
-    throw new Error("UAC elevation requires the Desktop app.");
+    throw new Error("Admin unlock requires the Desktop app.");
   }
 
   public async getSandboxInfo(): Promise<SandboxInfo> {
@@ -238,11 +395,11 @@ class BrowserWorkerBridge implements RuntimeBridge {
   }
 
   public async quarantineFile(): Promise<QuarantineRecord> {
-    throw new Error("Quarantine storage requires the Desktop app.");
+    throw new Error("Safe Vault quarantine requires the Desktop app.");
   }
 
   public async restoreQuarantine(): Promise<string> {
-    throw new Error("Quarantine storage requires the Desktop app.");
+    throw new Error("Safe Vault quarantine requires the Desktop app.");
   }
 
   public async undoAll(): Promise<number> {
@@ -300,6 +457,10 @@ class BrowserWorkerBridge implements RuntimeBridge {
     throw new Error("Always-sandbox wrappers require the Desktop app.");
   }
 
+  public async saveSandboxGroup(): Promise<string> {
+    throw new Error("Always-sandbox rules require the Desktop app.");
+  }
+
   public async removeSandboxApp(): Promise<void> {
     throw new Error("Always-sandbox wrappers require the Desktop app.");
   }
@@ -314,29 +475,42 @@ class DesktopTauriBridge implements RuntimeBridge {
 
   public constructor(private readonly tauri: TauriInternals) {}
 
-  public scanBytes(name: string, bytes: Uint8Array): Promise<ScanReport> {
+  public scanBytes(name: string, bytes: Uint8Array, config?: ScanToolConfig): Promise<ScanReport> {
     return this.tauri.invoke<ScanReport>("scan_bytes_ipc", {
       name,
       bytes: Array.from(bytes),
       pathHint: null,
+      config: config || null,
     });
   }
 
-  public async scanLargeBrowserFile(file: File): Promise<ScanReport> {
+  public async scanLargeBrowserFile(file: File, config?: ScanToolConfig): Promise<ScanReport> {
     const buf = new Uint8Array(await file.arrayBuffer());
-    return this.scanBytes(file.name, buf);
+    return this.scanBytes(file.name, buf, config);
   }
 
-  public scanPath(path: string): Promise<ScanReport> {
-    return this.tauri.invoke<ScanReport>("scan_path_ipc", { path });
+  public scanPath(path: string, config?: ScanToolConfig): Promise<ScanReport> {
+    return this.tauri.invoke<ScanReport>("scan_path_ipc", { path, config: config || null });
   }
 
   public scanUrl(url: string): Promise<ScanReport> {
     return this.tauri.invoke<ScanReport>("scan_url_ipc", { url });
   }
 
-  public scanTree(rootName: string, entries: VirtualFileInput[]): Promise<ScanReport> {
-    return this.tauri.invoke<ScanReport>("scan_tree_ipc", { rootName, entries });
+  public scanTree(
+    rootName: string,
+    entries: VirtualFileInput[],
+    config?: ScanToolConfig,
+  ): Promise<ScanReport> {
+    return this.tauri.invoke<ScanReport>("scan_tree_ipc", {
+      rootName,
+      entries,
+      config: config || null,
+    });
+  }
+
+  public getExternalTools(): Promise<ExternalToolAvailability[]> {
+    return this.tauri.invoke<ExternalToolAvailability[]>("get_external_tools_ipc");
   }
 
   public openExternalUrl(url: string): Promise<void> {
@@ -362,6 +536,18 @@ class DesktopTauriBridge implements RuntimeBridge {
     });
   }
 
+  public applyNetworkBlockBatch(
+    appPaths: string[],
+    medium: string,
+    durationSecs?: number | null,
+  ): Promise<string> {
+    return this.tauri.invoke<string>("apply_network_block_batch_ipc", {
+      appPaths,
+      medium,
+      durationSecs: durationSecs ?? null,
+    });
+  }
+
   public applyTempAllow(
     ruleId: string,
     appPath: string,
@@ -370,6 +556,16 @@ class DesktopTauriBridge implements RuntimeBridge {
     return this.tauri.invoke<string>("apply_temp_allow_ipc", {
       ruleId,
       appPath,
+      durationSecs: durationSecs ?? null,
+    });
+  }
+
+  public applyTempAllowBatch(
+    appPaths: string[],
+    durationSecs?: number | null,
+  ): Promise<string> {
+    return this.tauri.invoke<string>("apply_temp_allow_batch_ipc", {
+      appPaths,
       durationSecs: durationSecs ?? null,
     });
   }
@@ -384,6 +580,13 @@ class DesktopTauriBridge implements RuntimeBridge {
 
   public toggleOsFirewallRule(ruleName: string, enable: boolean): Promise<string> {
     return this.tauri.invoke<string>("toggle_os_firewall_rule_ipc", { ruleName, enable });
+  }
+
+  public batchMutateOsFirewallRules(
+    ruleNames: string[],
+    mode: "enable" | "disable" | "remove",
+  ): Promise<string> {
+    return this.tauri.invoke<string>("batch_mutate_os_firewall_rules_ipc", { ruleNames, mode });
   }
 
   public removeOsFirewallRule(ruleName: string, policyId?: string | null): Promise<string> {
@@ -405,6 +608,18 @@ class DesktopTauriBridge implements RuntimeBridge {
     return this.tauri.invoke<AdminSnapshot>("get_admin_snapshot_ipc");
   }
 
+  public getAdminSessionStatus(): Promise<boolean> {
+    return this.tauri.invoke<boolean>("get_admin_session_status_ipc");
+  }
+
+  public unlockAdminSession(): Promise<void> {
+    return this.tauri.invoke<void>("unlock_admin_session_ipc");
+  }
+
+  public lockAdminSession(): Promise<void> {
+    return this.tauri.invoke<void>("lock_admin_session_ipc");
+  }
+
   public revokeAdminHolder(
     kind: string,
     scope: string,
@@ -417,6 +632,16 @@ class DesktopTauriBridge implements RuntimeBridge {
       scope,
       target,
       pid: pid ?? null,
+      durationSecs: durationSecs ?? null,
+    });
+  }
+
+  public revokeAdminBatch(
+    items: BatchAdminRevokeItem[],
+    durationSecs?: number | null,
+  ): Promise<string> {
+    return this.tauri.invoke<string>("revoke_admin_batch_ipc", {
+      items,
       durationSecs: durationSecs ?? null,
     });
   }
@@ -447,6 +672,29 @@ class DesktopTauriBridge implements RuntimeBridge {
     });
   }
 
+  public grantAdminBatch(exePaths: string[], durationSecs?: number | null): Promise<string> {
+    return this.tauri.invoke<string>("grant_admin_batch_ipc", {
+      exePaths,
+      durationSecs: durationSecs ?? null,
+    });
+  }
+
+  public applyCombinedAppAccess(
+    appPaths: string[],
+    networkAction: "none" | "block" | "allow",
+    medium: string,
+    adminAction: "none" | "grant" | "revoke",
+    durationSecs?: number | null,
+  ): Promise<string> {
+    return this.tauri.invoke<string>("apply_combined_app_access_ipc", {
+      appPaths,
+      networkAction,
+      medium,
+      adminAction,
+      durationSecs: durationSecs ?? null,
+    });
+  }
+
   public requestAppElevation(): Promise<void> {
     return this.tauri.invoke<void>("request_app_elevation_ipc");
   }
@@ -455,12 +703,32 @@ class DesktopTauriBridge implements RuntimeBridge {
     return this.tauri.invoke<SandboxInfo>("get_sandbox_info_ipc");
   }
 
-  public launchSandboxed(executable: string, preset: string, allowNetwork: boolean): Promise<number> {
+  public launchSandboxed(
+    executable: string,
+    preset: string,
+    allowNetwork: boolean,
+    options?: {
+      allowCameraMic?: boolean;
+      allowClipboard?: boolean;
+      allowChildProcesses?: boolean;
+      allowDevices?: boolean;
+      memoryLimitMb?: number;
+      timeLimitSecs?: number | null;
+      sharedFolder?: string | null;
+    },
+  ): Promise<number> {
     return this.tauri.invoke<number>("launch_sandboxed_ipc", {
       executable,
       args: [],
       preset,
       allowNetwork,
+      allowCameraMic: options?.allowCameraMic ?? null,
+      allowClipboard: options?.allowClipboard ?? null,
+      allowChildProcesses: options?.allowChildProcesses ?? null,
+      allowDevices: options?.allowDevices ?? null,
+      memoryLimitMb: options?.memoryLimitMb ?? null,
+      timeLimitSecs: options?.timeLimitSecs ?? null,
+      sharedFolder: options?.sharedFolder ?? null,
     });
   }
 
@@ -525,6 +793,10 @@ class DesktopTauriBridge implements RuntimeBridge {
 
   public saveSandboxApp(input: SaveSandboxAppInput): Promise<SavedSandboxAppResult> {
     return this.tauri.invoke<SavedSandboxAppResult>("save_sandbox_app_ipc", { input });
+  }
+
+  public saveSandboxGroup(input: SaveSandboxGroupInput): Promise<string> {
+    return this.tauri.invoke<string>("save_sandbox_group_ipc", { input });
   }
 
   public removeSandboxApp(id: string): Promise<void> {
