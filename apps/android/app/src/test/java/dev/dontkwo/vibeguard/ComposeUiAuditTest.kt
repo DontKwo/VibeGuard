@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -23,6 +24,7 @@ class ComposeUiAuditTest {
         var pickCount = 0
         var applyCount = 0
         var stopCount = 0
+        val openedUrls = mutableListOf<String>()
         val blocked = mutableStateListOf<String>()
         val sampleAudits = listOf(
             InstalledAppAudit(
@@ -45,12 +47,16 @@ class ComposeUiAuditTest {
                 },
                 onApplyVpn = { applyCount += 1 },
                 onStopVpn = { stopCount += 1 },
+                onOpenUrl = { url -> openedUrls.add(url) },
             )
         }
 
         composeRule.onNodeWithTag("theme.toggle").performClick()
         composeRule.onNodeWithTag("scan.pick_apk").performClick()
         assertEquals(1, pickCount)
+        composeRule.onNodeWithTag("scan.url_input").performTextInput("https://example.com")
+        composeRule.onNodeWithTag("scan.open_vt_url").performClick()
+        assertEquals(listOf("https://example.com"), openedUrls)
 
         composeRule.onNodeWithTag("nav.audit").performClick()
         composeRule.onNodeWithTag("audit.inspect").performClick()
