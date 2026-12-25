@@ -39,6 +39,9 @@ import dev.dontkwo.vibeguard.ui.vibeGuardColorScheme
 object AndroidUiStrings {
     const val APP_TITLE = "VibeGuard"
     const val SUBTITLE = "APK Check, App Audit, and Local VPN Control"
+    const val CHECK_GUIDE = "How to use: Tap Inspect APK File (or Share an APK to VibeGuard from your browser or file manager) to scan permissions, trackers, signers, and rules locally without installing it."
+    const val AUDIT_GUIDE = "How to use: Browse installed apps sorted by high-risk permissions. Tap Inspect on any row to expand package ID, signing certificate hash, and sensitive permissions."
+    const val NETWORK_GUIDE = "How to use: Toggle Block/Allow for each installed app, then tap Apply Local VPN Block to route blocked apps to a local sinkhole without root."
     const val VPN_WARNING = "Non-root firewall uses Android VpnService and will disconnect any other active VPN."
     const val RESTRICTED_NOTICE = "Freezing, sandboxing, or revoking rights of other apps is restricted on stock Android without root or Shizuku."
     const val PICK_APK = "Inspect APK File"
@@ -186,6 +189,10 @@ fun VibeGuardAndroidScreen(
 
                 when (tabIndex) {
                     0 -> {
+                        SelectionContainer {
+                            Text(AndroidUiStrings.CHECK_GUIDE, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Spacer(modifier = Modifier.height(MotionThemeTokens.SpacingSmall))
                         ConfirmPulseBox(confirmed = pulseConfirmed, onResetPulse = { pulseConfirmed = false }) {
                             Button(
                                 modifier = Modifier.testTag("scan.pick_apk"),
@@ -203,8 +210,19 @@ fun VibeGuardAndroidScreen(
                         }
                     }
                     1 -> {
+                        val sortedAudits = remember(audits) {
+                            audits.sortedWith(
+                                compareByDescending<InstalledAppAudit> { it.highRiskPermissions.size }
+                                    .thenByDescending { it.signerChanged }
+                                    .thenBy { it.label.lowercase() }
+                            )
+                        }
+                        SelectionContainer {
+                            Text(AndroidUiStrings.AUDIT_GUIDE, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Spacer(modifier = Modifier.height(MotionThemeTokens.SpacingSmall))
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(MotionThemeTokens.SpacingSmall)) {
-                            items(audits.take(60), key = { it.packageName }) { item ->
+                            items(sortedAudits.take(60), key = { it.packageName }) { item ->
                                 var expanded by remember { mutableStateOf(false) }
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     Row(
@@ -232,6 +250,10 @@ fun VibeGuardAndroidScreen(
                         }
                     }
                     else -> {
+                        SelectionContainer {
+                            Text(AndroidUiStrings.NETWORK_GUIDE, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Spacer(modifier = Modifier.height(MotionThemeTokens.SpacingSmall))
                         SelectionContainer {
                             Text(AndroidUiStrings.VPN_WARNING, style = MaterialTheme.typography.bodySmall)
                         }

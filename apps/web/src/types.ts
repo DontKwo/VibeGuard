@@ -145,6 +145,31 @@ export interface InstalledAppCandidate {
   name: string;
   executable_path: string;
   source: string;
+  resolved_via: string | null;
+}
+
+export interface NetworkRuleRecord {
+  id: string;
+  kind: string;
+  target: string;
+  action: string;
+  medium: "all" | "wifi" | "wired" | "mobile_data";
+  expires_at_unix: number | null;
+  active: boolean;
+  note: string;
+}
+
+export interface ProcessTreeNode {
+  pid: number;
+  name: string;
+  is_critical: boolean;
+  children: ProcessTreeNode[];
+}
+
+export interface GroupActionPreview {
+  action: string;
+  target_pids: number[];
+  skipped_critical_pids: number[];
 }
 
 export interface SandboxAppRule {

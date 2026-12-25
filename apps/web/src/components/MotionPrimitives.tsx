@@ -145,12 +145,14 @@ export function MaskRevealDialog({
   title,
   onClose,
   closeLabel,
+  closeTooltip,
   children,
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
   closeLabel: string;
+  closeTooltip?: string;
   children: React.ReactNode;
 }): React.ReactElement | null {
   useEffect(() => {
@@ -188,7 +190,13 @@ export function MaskRevealDialog({
       >
         <div className="ui-dialog-header">
           <h2 className="ui-dialog-title">{title}</h2>
-          <button type="button" data-testid="dialog.close" onClick={onClose} aria-label={closeLabel}>
+          <button
+            type="button"
+            data-testid="dialog.close"
+            onClick={onClose}
+            aria-label={closeLabel}
+            title={closeTooltip || closeLabel}
+          >
             {closeLabel}
           </button>
         </div>
@@ -200,9 +208,11 @@ export function MaskRevealDialog({
 
 export function MoreOptionsMenu({
   label,
+  tooltip,
   children,
 }: {
   label: string;
+  tooltip?: string;
   children: React.ReactNode;
 }): React.ReactElement {
   const [open, setOpen] = useState<boolean>(false);
@@ -215,6 +225,7 @@ export function MoreOptionsMenu({
         aria-expanded={open}
         data-frequency="frequent"
         data-more-options="true"
+        title={tooltip || label}
         onClick={(): void => setOpen((prev) => !prev)}
       >
         {label}

@@ -2,6 +2,8 @@ use std::process::{Command, Output};
 
 use vibeguard_policy::NetworkMedium;
 
+use crate::resolve::resolve_target_executable_string;
+
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
@@ -28,6 +30,8 @@ pub fn apply_network_block(
     if app_path.trim().is_empty() || app_path.contains('\0') {
         return Err("Invalid application path for network block.".to_string());
     }
+    let resolved_app = resolve_target_executable_string(app_path);
+    let app_path = resolved_app.as_str();
 
     #[cfg(target_os = "windows")]
     {

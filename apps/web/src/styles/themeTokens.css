@@ -471,6 +471,92 @@ button:disabled {
   color: var(--ui-muted);
 }
 
+.vg-guide-banner {
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius);
+  background-color: var(--ui-surface-2);
+  color: var(--ui-text);
+  padding: var(--sp-3);
+  font-size: var(--text-sm);
+}
+
+.vg-program-row {
+  border-top: 1px solid var(--ui-border);
+  padding: var(--sp-2) 0;
+}
+
+.vg-program-main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  flex: 1 1 260px;
+}
+
+.vg-program-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.vg-check-target {
+  min-width: var(--ctl-min);
+  min-height: var(--ctl-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.vg-check-target input[type="checkbox"] {
+  width: 24px;
+  height: 24px;
+  cursor: pointer;
+}
+
+.vg-program-details {
+  margin-top: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: var(--ui-radius);
+  background-color: var(--ui-surface-2);
+}
+
+.vg-accordion {
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius);
+  overflow: hidden;
+}
+
+.vg-accordion-header {
+  width: 100%;
+  justify-content: space-between;
+  border: none;
+  border-radius: 0;
+  background-color: var(--ui-surface-2);
+  padding: var(--sp-2) var(--sp-3);
+}
+
+.vg-accordion-body {
+  padding: var(--sp-2) var(--sp-3);
+}
+
+.vg-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background-color: var(--ui-surface-2);
+  overflow: hidden;
+}
+
+.vg-progress-fill {
+  height: 100%;
+  background-color: var(--ui-accent);
+  transition: width var(--motion-standard) ease;
+}
+
+.vg-tree-indent {
+  padding-left: var(--sp-4);
+  border-left: 1px solid var(--ui-border);
+}
+
 @media (max-width: 820px) {
   .vg-split {
     grid-template-columns: 1fr;

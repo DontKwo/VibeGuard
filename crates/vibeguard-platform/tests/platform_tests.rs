@@ -1,5 +1,8 @@
+use vibeguard_core::Scanner;
+use vibeguard_core::types::{EngineProfile, ScanLimits, Verdict};
 use vibeguard_platform::admin_ctrl::running_elevation_remediation;
 use vibeguard_platform::process_ctrl::{build_process_tree, preview_group_action};
+use vibeguard_platform::resolve::{resolve_scan_target, scan_disk_target};
 use vibeguard_platform::sandbox::{
     SandboxPolicy, create_sandbox_wrapper_and_shortcut, discover_installed_apps,
     remove_sandbox_rule_artifacts,
@@ -145,4 +148,40 @@ fn builds_virustotal_links_and_parses_v3_reports() {
     assert!(std::path::Path::new(&wrapper).is_file());
     remove_sandbox_rule_artifacts(&rule);
     assert!(!std::path::Path::new(&wrapper).exists());
+}
+
+#[test]
+fn resolves_shortcuts_and_scans_resolved_target() {
+    let dir = std::env::temp_dir().join(format!("vg-resolve-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let target_file = dir.join("payload.txt");
+    let eicar = [
+        b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR".as_slice(),
+        b"-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*".as_slice(),
+    ]
+    .concat();
+    std::fs::write(&target_file, &eicar).expect("write eicar target");
+
+    let desktop_shortcut = dir.join("launch.desktop");
+    std::fs::write(
+        &desktop_shortcut,
+        format!("[Desktop Entry]\nType=Application\nName=Launch\nExec=\"{}\"\n", target_file.display()),
+    )
+    .expect("write desktop shortcut");
+
+    let resolved = resolve_scan_target(&desktop_shortcut).expect("resolve desktop shortcut");
+    assert!(resolved.was_redirected);
+    assert_eq!(
+        resolved.resolved_path.file_name().and_then(|s| s.to_str()),
+        Some("payload.txt")
+    );
+
+    let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()).expect("scanner");
+    let report = scan_disk_target(&scanner, &desktop_shortcut).expect("scan resolved target");
+    assert_eq!(report.verdict, Verdict::KnownMalicious);
+    assert!(report.reasons.iter().any(|r| r.contains("Resolved link target:")));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

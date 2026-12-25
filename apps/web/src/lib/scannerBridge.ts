@@ -1,10 +1,14 @@
 import type {
   AdminSnapshot,
   ExtrasSnapshot,
+  GroupActionPreview,
   InstalledAppCandidate,
+  NetworkRuleRecord,
   PlatformCapability,
   ProcessEntry,
   ProcessGroup,
+  ProcessTreeNode,
+  QuarantineRecord,
   SandboxAppRule,
   SandboxInfo,
   SaveSandboxAppInput,
@@ -20,21 +24,28 @@ const VT_STORAGE_KEY = "vibeguard_vt_api_key";
 export interface RuntimeBridge {
   mode: "browser" | "desktop";
   scanBytes(name: string, bytes: Uint8Array): Promise<ScanReport>;
+  scanPath(path: string): Promise<ScanReport>;
   scanTree(rootName: string, entries: VirtualFileInput[]): Promise<ScanReport>;
   getCapabilities(): Promise<PlatformCapability[]>;
-  listProcesses(): Promise<{ processes: ProcessEntry[]; groups: ProcessGroup[] }>;
-  applyNetworkBlock(ruleId: string, appPath: string, medium: string): Promise<string>;
+  listProcesses(): Promise<{ processes: ProcessEntry[]; groups: ProcessGroup[]; tree: ProcessTreeNode[] }>;
+  previewGroupAction(action: "freeze" | "resume" | "stop", pids: number[]): Promise<GroupActionPreview>;
+  applyNetworkBlock(ruleId: string, appPath: string, medium: string, durationSecs?: number | null): Promise<string>;
+  clearNetworkBlock(ruleId: string): Promise<string>;
+  listNetworkRules(): Promise<NetworkRuleRecord[]>;
   setPanicLockdown(enable: boolean): Promise<string>;
   mutateGroup(action: "freeze" | "resume" | "stop", pids: number[]): Promise<number>;
   getAdminSnapshot(): Promise<AdminSnapshot>;
   getSandboxInfo(): Promise<SandboxInfo>;
   launchSandboxed(executable: string, preset: string, allowNetwork: boolean): Promise<number>;
   getExtrasSnapshot(): Promise<ExtrasSnapshot>;
+  quarantineFile(path: string, reason: string): Promise<QuarantineRecord>;
+  restoreQuarantine(id: string): Promise<string>;
   undoAll(): Promise<number>;
   checkVirusTotal(sha256: string, apiKey?: string): Promise<VirusTotalReview>;
   getVtApiKey(): Promise<string | null>;
   saveVtApiKey(apiKey: string): Promise<void>;
   pickExecutable(): Promise<string | null>;
+  pickScanTarget(): Promise<string | null>;
   listInstalledApps(): Promise<InstalledAppCandidate[]>;
   listSandboxApps(): Promise<SandboxAppRule[]>;
   saveSandboxApp(input: SaveSandboxAppInput): Promise<SavedSandboxAppResult>;
@@ -106,6 +117,10 @@ class BrowserWorkerBridge implements RuntimeBridge {
     return this.callWorker<ScanReport>({ op: "scan_bytes", name, bytes: copy }, [copy.buffer]);
   }
 
+  public async scanPath(): Promise<ScanReport> {
+    throw new Error("Scanning local paths directly requires the Desktop app; use the file or folder picker in Browser mode.");
+  }
+
   public scanTree(rootName: string, entries: VirtualFileInput[]): Promise<ScanReport> {
     return this.callWorker<ScanReport>({ op: "scan_tree", rootName, entries });
   }
@@ -135,12 +150,24 @@ class BrowserWorkerBridge implements RuntimeBridge {
     ];
   }
 
-  public async listProcesses(): Promise<{ processes: ProcessEntry[]; groups: ProcessGroup[] }> {
-    return { processes: [], groups: [] };
+  public async listProcesses(): Promise<{ processes: ProcessEntry[]; groups: ProcessGroup[]; tree: ProcessTreeNode[] }> {
+    return { processes: [], groups: [], tree: [] };
+  }
+
+  public async previewGroupAction(action: "freeze" | "resume" | "stop", pids: number[]): Promise<GroupActionPreview> {
+    return { action, target_pids: pids, skipped_critical_pids: [] };
   }
 
   public async applyNetworkBlock(): Promise<string> {
     throw new Error("Network control requires the Desktop or Android app.");
+  }
+
+  public async clearNetworkBlock(): Promise<string> {
+    throw new Error("Network control requires the Desktop or Android app.");
+  }
+
+  public async listNetworkRules(): Promise<NetworkRuleRecord[]> {
+    return [];
   }
 
   public async setPanicLockdown(): Promise<string> {
@@ -165,6 +192,14 @@ class BrowserWorkerBridge implements RuntimeBridge {
 
   public async getExtrasSnapshot(): Promise<ExtrasSnapshot> {
     return { downloads_dir: null, downloads_file_count: 0, quarantine: [] };
+  }
+
+  public async quarantineFile(): Promise<QuarantineRecord> {
+    throw new Error("Quarantine Vault requires the Desktop app.");
+  }
+
+  public async restoreQuarantine(): Promise<string> {
+    throw new Error("Quarantine Vault requires the Desktop app.");
   }
 
   public async undoAll(): Promise<number> {
@@ -198,6 +233,10 @@ class BrowserWorkerBridge implements RuntimeBridge {
   }
 
   public async pickExecutable(): Promise<string | null> {
+    return null;
+  }
+
+  public async pickScanTarget(): Promise<string | null> {
     return null;
   }
 
@@ -235,6 +274,10 @@ class DesktopTauriBridge implements RuntimeBridge {
     });
   }
 
+  public scanPath(path: string): Promise<ScanReport> {
+    return this.tauri.invoke<ScanReport>("scan_path_ipc", { path });
+  }
+
   public scanTree(rootName: string, entries: VirtualFileInput[]): Promise<ScanReport> {
     return this.tauri.invoke<ScanReport>("scan_tree_ipc", { rootName, entries });
   }
@@ -244,12 +287,36 @@ class DesktopTauriBridge implements RuntimeBridge {
     return res.features;
   }
 
-  public listProcesses(): Promise<{ processes: ProcessEntry[]; groups: ProcessGroup[] }> {
-    return this.tauri.invoke<{ processes: ProcessEntry[]; groups: ProcessGroup[] }>("list_processes_ipc");
+  public listProcesses(): Promise<{ processes: ProcessEntry[]; groups: ProcessGroup[]; tree: ProcessTreeNode[] }> {
+    return this.tauri.invoke<{ processes: ProcessEntry[]; groups: ProcessGroup[]; tree: ProcessTreeNode[] }>(
+      "list_processes_ipc",
+    );
   }
 
-  public applyNetworkBlock(ruleId: string, appPath: string, medium: string): Promise<string> {
-    return this.tauri.invoke<string>("apply_network_block_ipc", { ruleId, appPath, medium });
+  public previewGroupAction(action: "freeze" | "resume" | "stop", pids: number[]): Promise<GroupActionPreview> {
+    return this.tauri.invoke<GroupActionPreview>("preview_group_action_ipc", { action, pids });
+  }
+
+  public applyNetworkBlock(
+    ruleId: string,
+    appPath: string,
+    medium: string,
+    durationSecs?: number | null,
+  ): Promise<string> {
+    return this.tauri.invoke<string>("apply_network_block_ipc", {
+      ruleId,
+      appPath,
+      medium,
+      durationSecs: durationSecs ?? null,
+    });
+  }
+
+  public clearNetworkBlock(ruleId: string): Promise<string> {
+    return this.tauri.invoke<string>("clear_network_block_ipc", { ruleId });
+  }
+
+  public listNetworkRules(): Promise<NetworkRuleRecord[]> {
+    return this.tauri.invoke<NetworkRuleRecord[]>("list_network_rules_ipc");
   }
 
   public setPanicLockdown(enable: boolean): Promise<string> {
@@ -281,6 +348,14 @@ class DesktopTauriBridge implements RuntimeBridge {
     return this.tauri.invoke<ExtrasSnapshot>("get_extras_snapshot_ipc");
   }
 
+  public quarantineFile(path: string, reason: string): Promise<QuarantineRecord> {
+    return this.tauri.invoke<QuarantineRecord>("quarantine_file_ipc", { path, reason });
+  }
+
+  public restoreQuarantine(id: string): Promise<string> {
+    return this.tauri.invoke<string>("restore_quarantine_ipc", { id });
+  }
+
   public undoAll(): Promise<number> {
     return this.tauri.invoke<number>("undo_all_ipc");
   }
@@ -302,6 +377,10 @@ class DesktopTauriBridge implements RuntimeBridge {
 
   public pickExecutable(): Promise<string | null> {
     return this.tauri.invoke<string | null>("pick_executable_ipc");
+  }
+
+  public pickScanTarget(): Promise<string | null> {
+    return this.tauri.invoke<string | null>("pick_scan_target_ipc");
   }
 
   public listInstalledApps(): Promise<InstalledAppCandidate[]> {

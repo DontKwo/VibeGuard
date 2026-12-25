@@ -3,6 +3,7 @@
 pub mod admin_ctrl;
 pub mod network;
 pub mod process_ctrl;
+pub mod resolve;
 pub mod sandbox;
 pub mod virustotal;
 pub mod watchers;

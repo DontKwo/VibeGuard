@@ -160,3 +160,41 @@ fn benign_docs_and_trusted_installers_do_not_trigger_false_positives() {
     let bad_report = scanner.scan_bytes("dropper.ps1", malicious_script.as_bytes(), None, &[]);
     assert_eq!(bad_report.verdict, Verdict::Suspicious);
 }
+
+#[test]
+fn parses_windows_lnk_and_xdg_desktop_shortcuts_safely() {
+    let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()).expect("scanner");
+    let benign_desktop = b"[Desktop Entry]\nType=Application\nName=Text Editor\nExec=/usr/bin/gedit %U\n";
+    let benign_report = scanner.scan_bytes("editor.desktop", benign_desktop, None, &[]);
+    assert_eq!(benign_report.detected_type, ContentKind::Shortcut);
+    assert_eq!(benign_report.verdict, Verdict::NoThreatsFound);
+    assert!(
+        benign_report
+            .findings
+            .iter()
+            .any(|f| f.id == "SHORTCUT_TARGET_RESOLVED" && f.detail.contains("/usr/bin/gedit"))
+    );
+
+    let sketchy_desktop = b"[Desktop Entry]\nType=Application\nName=Invoice\nExec=powershell -EncodedCommand SQBFAFgA\n";
+    let sketchy_report = scanner.scan_bytes("invoice.desktop", sketchy_desktop, None, &[]);
+    assert_eq!(sketchy_report.verdict, Verdict::Suspicious);
+    assert!(sketchy_report.findings.iter().any(|f| f.id == "SHORTCUT_OBFUSCATED_CMD"));
+
+    // Build synthetic MS-SHLLINK (.lnk) binary pointing via StringData / LinkInfo
+    let mut lnk = vec![0u8; 76];
+    lnk[0..4].copy_from_slice(&[0x4c, 0x00, 0x00, 0x00]);
+    lnk[4..20].copy_from_slice(&[
+        0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
+    ]);
+    // HAS_RELATIVE_PATH (0x08) | HAS_ARGUMENTS (0x20)
+    lnk[20..24].copy_from_slice(&0x28u32.to_le_bytes());
+    let rel = b"powershell.exe";
+    lnk.extend_from_slice(&(rel.len() as u16).to_le_bytes());
+    lnk.extend_from_slice(rel);
+    let args = b"-enc SQBFAFgA";
+    lnk.extend_from_slice(&(args.len() as u16).to_le_bytes());
+    lnk.extend_from_slice(args);
+    let parsed = vibeguard_core::shortcut::parse_shortcut_metadata("run.lnk", &lnk).expect("lnk parsed");
+    assert_eq!(parsed.relative_path.as_deref(), Some("powershell.exe"));
+    assert_eq!(parsed.arguments.as_deref(), Some("-enc SQBFAFgA"));
+}

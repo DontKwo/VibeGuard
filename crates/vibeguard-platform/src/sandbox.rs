@@ -34,6 +34,7 @@ use windows::Win32::UI::Controls::Dialogs::{
 
 use crate::SandboxPreset;
 use crate::network::{apply_network_block, clear_network_block};
+use crate::resolve::{resolve_scan_target, resolve_target_executable_string};
 
 /// Honest strength classification reported before any sandboxed launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -50,6 +51,7 @@ pub struct InstalledAppCandidate {
     pub name: String,
     pub executable_path: String,
     pub source: String,
+    pub resolved_via: Option<String>,
 }
 
 /// Sandbox policy parameters configurable per launch or preset.
@@ -241,6 +243,8 @@ fn spawn_sandboxed_child(
     if executable.trim().is_empty() || executable.contains('\0') {
         return Err("Invalid executable path.".to_string());
     }
+    let resolved_executable = resolve_target_executable_string(executable);
+    let executable = resolved_executable.as_str();
     if policy.allow_admin {
         return Err("Sandbox policy forbids granting administrative elevation.".to_string());
     }
@@ -567,7 +571,48 @@ pub fn remove_sandbox_rule_artifacts(rule: &SandboxAppRule) {
     }
 }
 
-/// Opens a native OS file picker dialog returning the selected executable path.
+/// Opens a native OS file picker dialog returning the selected file/shortcut without auto-dereferencing links.
+pub fn pick_scan_target_file() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        const OFN_NODEREFERENCELINKS: u32 = 0x0010_0000;
+        let mut buffer = [0u16; 1024];
+        let filter: Vec<u16> = "Software, Archives & Shortcuts (*.exe;*.msi;*.lnk;*.url;*.ps1;*.apk;*.zip)\0*.exe;*.msi;*.lnk;*.url;*.ps1;*.bat;*.cmd;*.apk;*.zip;*.tar.gz\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let title: Vec<u16> = "Select software, shortcut, or archive to scan\0"
+            .encode_utf16()
+            .collect();
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
+            lpstrFile: windows::core::PWSTR(buffer.as_mut_ptr()),
+            nMaxFile: buffer.len() as u32,
+            lpstrTitle: windows::core::PCWSTR(title.as_ptr()),
+            Flags: windows::Win32::UI::Controls::Dialogs::OPEN_FILENAME_FLAGS(
+                OFN_FILEMUSTEXIST.0 | OFN_PATHMUSTEXIST.0 | OFN_NOCHANGEDIR.0 | OFN_NODEREFERENCELINKS,
+            ),
+            ..Default::default()
+        };
+        // SAFETY: Stack-allocated buffers outlive GetOpenFileNameW call cleanly.
+        unsafe {
+            if GetOpenFileNameW(&mut ofn).as_bool() {
+                let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+                if len > 0 {
+                    return Some(String::from_utf16_lossy(&buffer[..len]));
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        pick_executable_file()
+    }
+}
+
+/// Opens a native OS file picker dialog returning the selected executable path (resolving links).
 pub fn pick_executable_file() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
@@ -638,106 +683,132 @@ pub fn pick_executable_file() -> Option<String> {
     }
 }
 
-/// Discovers installed desktop applications so users can select apps cleanly in one click.
+/// Discovers installed desktop applications from Start Menu shortcuts, binaries, and installed app directories.
 pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
+    const MAX_CANDIDATES: usize = 240;
+
+    let mut push_candidate = |name: String, raw_path: &Path, source: &str, resolved_via: Option<String>| {
+        if out.len() >= MAX_CANDIDATES {
+            return;
+        }
+        let target_path = match resolve_scan_target(raw_path) {
+            Ok(res) if !res.is_directory => res.resolved_path,
+            _ => return,
+        };
+        if !target_path.is_file() {
+            return;
+        }
+        let exe_str = target_path.to_string_lossy().into_owned();
+        let lower_exe = exe_str.to_ascii_lowercase();
+        let file_stem_lower = target_path
+            .file_stem()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if file_stem_lower.contains("unins")
+            || file_stem_lower.starts_with("setup")
+            || file_stem_lower == "vc_redist"
+            || !seen.insert(lower_exe)
+        {
+            return;
+        }
+        let clean_name = if name.trim().is_empty() {
+            target_path
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "App".to_string())
+        } else {
+            name.trim().to_string()
+        };
+        out.push(InstalledAppCandidate {
+            name: clean_name,
+            executable_path: exe_str,
+            source: source.to_string(),
+            resolved_via,
+        });
+    };
 
     #[cfg(target_os = "windows")]
     {
+        // 1. Start Menu shortcuts (.lnk -> target .exe)
+        let mut start_menu_roots = Vec::new();
+        if let Some(pd) = std::env::var_os("ProgramData") {
+            start_menu_roots.push((
+                PathBuf::from(pd)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs"),
+                "Start Menu",
+            ));
+        }
+        if let Some(ad) = std::env::var_os(["APP", "DATA"].concat()) {
+            start_menu_roots.push((
+                PathBuf::from(ad)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs"),
+                "User Start Menu",
+            ));
+        }
+        for (root, src) in start_menu_roots {
+            collect_shortcuts_and_exes(&root, 3, &mut |name, path, via| {
+                push_candidate(name, path, src, via);
+            });
+        }
+
+        // 2. Installed system and user app directories (depth 3 to catch vendor/bin executables)
         let mut scan_roots = Vec::new();
-        for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
             if let Some(dir) = std::env::var_os(env_key) {
                 scan_roots.push((PathBuf::from(dir), env_key.to_string()));
             }
         }
+        if let Some(local) = std::env::var_os("LocalAppData") {
+            scan_roots.push((PathBuf::from(local).join("Programs"), "LocalAppData".to_string()));
+        }
         for (root, source) in scan_roots {
-            let Ok(entries) = std::fs::read_dir(&root) else {
-                continue;
-            };
-            for folder in entries.flatten().take(60) {
-                let path = folder.path();
-                if !path.is_dir() {
-                    continue;
-                }
-                let Ok(sub) = std::fs::read_dir(&path) else {
-                    continue;
-                };
-                for item in sub.flatten().take(40) {
-                    let exe = item.path();
-                    if exe.is_file()
-                        && exe
-                            .extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-                    {
-                        let exe_str = exe.to_string_lossy().into_owned();
-                        let lower_name = exe_str.to_ascii_lowercase();
-                        if lower_name.contains("unins") || lower_name.contains("setup") {
-                            continue;
-                        }
-                        if seen.insert(lower_name) {
-                            let name = exe
-                                .file_stem()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| "App".to_string());
-                            out.push(InstalledAppCandidate {
-                                name,
-                                executable_path: exe_str,
-                                source: source.clone(),
-                            });
-                        }
-                    }
-                    if out.len() >= 80 {
-                        break;
-                    }
-                }
-                if out.len() >= 80 {
-                    break;
-                }
-            }
+            collect_shortcuts_and_exes(&root, 3, &mut |name, path, via| {
+                push_candidate(name, path, &source, via);
+            });
         }
     }
 
     #[cfg(target_os = "linux")]
     {
-        let mut dirs = vec![PathBuf::from("/usr/share/applications")];
+        let mut dirs = vec![
+            (PathBuf::from("/usr/share/applications"), "System Desktop"),
+            (PathBuf::from("/var/lib/snapd/desktop/applications"), "Snap"),
+            (PathBuf::from("/var/lib/flatpak/exports/share/applications"), "Flatpak"),
+        ];
         if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(home).join(".local/share/applications"));
+            dirs.push((PathBuf::from(home).join(".local/share/applications"), "User Desktop"));
         }
-        for dir in dirs {
+        for (dir, source) in dirs {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 continue;
             };
-            for entry in entries.flatten().take(80) {
+            for entry in entries.flatten().take(120) {
                 let path = entry.path();
                 if path.extension().is_some_and(|e| e == "desktop")
                     && let Ok(text) = std::fs::read_to_string(&path)
                 {
                     let mut app_name = None;
-                    let mut exec_bin = None;
                     for line in text.lines() {
                         if let Some(rest) = line.strip_prefix("Name=")
                             && app_name.is_none()
                         {
                             app_name = Some(rest.trim().to_string());
-                        } else if let Some(rest) = line.strip_prefix("Exec=")
-                            && exec_bin.is_none()
-                        {
-                            let cmd = rest.split_whitespace().next().unwrap_or("").trim();
-                            if !cmd.is_empty() {
-                                exec_bin = Some(cmd.to_string());
-                            }
                         }
                     }
-                    if let (Some(name), Some(executable_path)) = (app_name, exec_bin)
-                        && seen.insert(executable_path.clone())
-                    {
-                        out.push(InstalledAppCandidate {
-                            name,
-                            executable_path,
-                            source: "desktop_entry".to_string(),
-                        });
-                    }
+                    let label = app_name.unwrap_or_else(|| {
+                        path.file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "App".to_string())
+                    });
+                    push_candidate(label, &path, source, Some(path.to_string_lossy().into_owned()));
                 }
             }
         }
@@ -745,26 +816,23 @@ pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
 
     #[cfg(target_os = "macos")]
     {
-        if let Ok(entries) = std::fs::read_dir("/Applications") {
-            for entry in entries.flatten().take(80) {
-                let path = entry.path();
-                if path.extension().is_some_and(|e| e == "app") {
-                    let name = path
-                        .file_stem()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "App".to_string());
-                    let macos_dir = path.join("Contents/MacOS");
-                    if let Ok(bins) = std::fs::read_dir(macos_dir)
-                        && let Some(first) = bins.flatten().next()
-                    {
-                        let exe = first.path().to_string_lossy().into_owned();
-                        if seen.insert(exe.clone()) {
-                            out.push(InstalledAppCandidate {
-                                name,
-                                executable_path: exe,
-                                source: "/Applications".to_string(),
-                            });
-                        }
+        let mut app_roots = vec![
+            (PathBuf::from("/Applications"), "/Applications"),
+            (PathBuf::from("/System/Applications"), "/System/Applications"),
+        ];
+        if let Some(home) = std::env::var_os("HOME") {
+            app_roots.push((PathBuf::from(home).join("Applications"), "~/Applications"));
+        }
+        for (root, source) in app_roots {
+            if let Ok(entries) = std::fs::read_dir(root) {
+                for entry in entries.flatten().take(120) {
+                    let path = entry.path();
+                    if path.extension().is_some_and(|e| e == "app") {
+                        let name = path
+                            .file_stem()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "App".to_string());
+                        push_candidate(name, &path, source, Some(path.to_string_lossy().into_owned()));
                     }
                 }
             }
@@ -773,6 +841,51 @@ pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
 
     out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
     out
+}
+
+#[cfg(target_os = "windows")]
+fn collect_shortcuts_and_exes<F>(dir: &Path, remaining_depth: usize, on_found: &mut F)
+where
+    F: FnMut(String, &Path, Option<String>),
+{
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten().take(120) {
+        let path = entry.path();
+        if path.is_dir() {
+            if remaining_depth > 1 {
+                collect_shortcuts_and_exes(&path, remaining_depth - 1, on_found);
+            }
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if ext == "lnk" {
+            let name = path
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if name.to_ascii_lowercase().contains("unins") {
+                continue;
+            }
+            on_found(name, &path, Some(path.to_string_lossy().into_owned()));
+        } else if ext == "exe" {
+            let name = path
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let symlink_note = if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                Some(path.to_string_lossy().into_owned())
+            } else {
+                None
+            };
+            on_found(name, &path, symlink_note);
+        }
+    }
 }
 
 /// Dispatches `--sandbox-run` / `--sandbox-ifeo` wrapper and IFEO invocations cleanly.

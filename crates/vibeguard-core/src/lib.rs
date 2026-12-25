@@ -6,6 +6,7 @@ pub mod archive;
 pub mod magic;
 pub mod parsers;
 pub mod repo;
+pub mod shortcut;
 pub mod types;
 pub mod yara_engine;
 
@@ -132,6 +133,9 @@ impl Scanner {
             }
             ContentKind::Script | ContentKind::MacroDocument | ContentKind::BrowserExtension => {
                 repo::inspect_script_or_manifest(name, data, detected_type, &mut findings);
+            }
+            ContentKind::Shortcut => {
+                shortcut::inspect_shortcut(name, data, &mut findings);
             }
             ContentKind::Archive
             | ContentKind::LinuxDeb

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { InstalledProgramsPanel, type BatchProgressState } from "./components/InstalledProgramsPanel";
 import {
   ExpandMorph,
   IconCrossfade,
@@ -8,6 +9,7 @@ import {
   WheelSafeNumberInput,
   useConfirmPulse,
 } from "./components/MotionPrimitives";
+import { ProcessTreeView } from "./components/ProcessTreeView";
 import { fetchPublicGitHubRepo } from "./lib/githubFetch";
 import { exportScanReportJson, exportScanReportMarkdown } from "./lib/reportExport";
 import { createRuntimeBridge, type RuntimeBridge } from "./lib/scannerBridge";
@@ -17,18 +19,30 @@ import type {
   AdminSnapshot,
   ExtrasSnapshot,
   InstalledAppCandidate,
+  NetworkRuleRecord,
   PlatformCapability,
   ProcessEntry,
   ProcessGroup,
+  ProcessTreeNode,
   SandboxAppRule,
   SandboxInfo,
   ScanReport,
+  SeverityKind,
   VerdictKind,
   VirtualFileInput,
   VirusTotalReview,
 } from "./types";
 
 type ActiveTab = "check" | "network" | "processes" | "admin" | "sandbox" | "extras";
+type CheckMode = "single" | "programs";
+
+const SEVERITY_ORDER: Record<SeverityKind, number> = {
+  malicious: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+  info: 4,
+};
 
 function verdictTone(verdict: VerdictKind): "malicious" | "suspicious" | "clean" | "partial" {
   switch (verdict) {
@@ -41,6 +55,23 @@ function verdictTone(verdict: VerdictKind): "malicious" | "suspicious" | "clean"
     case "not_fully_checked":
       return "partial";
   }
+}
+
+function SunSvg(): React.ReactElement {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+    </svg>
+  );
+}
+
+function MoonSvg(): React.ReactElement {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+    </svg>
+  );
 }
 
 async function readDroppedEntries(items: DataTransferItemList): Promise<{
@@ -101,20 +132,29 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
   const bridge = useMemo(() => bridgeOverride ?? createRuntimeBridge(), [bridgeOverride]);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [activeTab, setActiveTab] = useState<ActiveTab>("check");
+  const [checkMode, setCheckMode] = useState<CheckMode>("single");
   const [dragging, setDragging] = useState<boolean>(false);
   const [scanning, setScanning] = useState<boolean>(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [report, setReport] = useState<ScanReport | null>(null);
+  const [lastScannedDiskPath, setLastScannedDiskPath] = useState<string | null>(null);
+  const [manualPath, setManualPath] = useState<string>("");
   const [repoUrl, setRepoUrl] = useState<string>("");
   const [capabilities, setCapabilities] = useState<PlatformCapability[]>([]);
   const [processes, setProcesses] = useState<ProcessEntry[]>([]);
   const [groups, setGroups] = useState<ProcessGroup[]>([]);
+  const [processTree, setProcessTree] = useState<ProcessTreeNode[]>([]);
+  const [procView, setProcView] = useState<"groups" | "tree">("groups");
+  const [procFilter, setProcFilter] = useState<string>("");
   const [adminSnap, setAdminSnap] = useState<AdminSnapshot | null>(null);
   const [sandboxInfo, setSandboxInfo] = useState<SandboxInfo | null>(null);
   const [extrasSnap, setExtrasSnap] = useState<ExtrasSnapshot | null>(null);
+  const [quarantineInputPath, setQuarantineInputPath] = useState<string>("");
   const [netAppPath, setNetAppPath] = useState<string>("");
   const [netMedium, setNetMedium] = useState<string>("all");
+  const [netDurationSecs, setNetDurationSecs] = useState<string>("");
+  const [netRules, setNetRules] = useState<NetworkRuleRecord[]>([]);
   const [sandboxExe, setSandboxExe] = useState<string>("");
   const [sandboxPreset, setSandboxPreset] = useState<string>("strict_offline");
   const [sandboxAllowNet, setSandboxAllowNet] = useState<boolean>(false);
@@ -125,6 +165,10 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
   const [sandboxMemoryMb, setSandboxMemoryMb] = useState<number>(512);
   const [sandboxTimeLimitSecs, setSandboxTimeLimitSecs] = useState<number>(300);
   const [installedApps, setInstalledApps] = useState<InstalledAppCandidate[]>([]);
+  const [programResults, setProgramResults] = useState<Record<string, ScanReport>>({});
+  const [scanningProgramPath, setScanningProgramPath] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<BatchProgressState | null>(null);
+  const batchCancelRef = useRef<boolean>(false);
   const [sandboxApps, setSandboxApps] = useState<SandboxAppRule[]>([]);
   const [vtApiKey, setVtApiKey] = useState<string>("");
   const [vtReview, setVtReview] = useState<VirusTotalReview | null>(null);
@@ -133,12 +177,47 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
   const [pendingConfirm, setPendingConfirm] = useState<{ label: string; run: () => Promise<void> } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState<boolean>(true);
   const [downloadsModalOpen, setDownloadsModalOpen] = useState<boolean>(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const { pulseProps, triggerPulse } = useConfirmPulse();
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  const refreshInstalledApps = useCallback(async (): Promise<void> => {
+    if (bridge.mode !== "desktop") {
+      return;
+    }
+    try {
+      const apps = await bridge.listInstalledApps();
+      setInstalledApps(Array.isArray(apps) ? apps : []);
+    } catch {
+      // Non-fatal candidate discovery error
+    }
+  }, [bridge]);
+
+  const refreshProcesses = useCallback(async (): Promise<void> => {
+    if (bridge.mode !== "desktop") {
+      return;
+    }
+    const res = await bridge.listProcesses();
+    setProcesses(res.processes || []);
+    setGroups(res.groups || []);
+    setProcessTree(res.tree || []);
+  }, [bridge]);
+
+  const refreshNetworkRules = useCallback(async (): Promise<void> => {
+    if (bridge.mode !== "desktop") {
+      return;
+    }
+    try {
+      const rules = await bridge.listNetworkRules();
+      setNetRules(Array.isArray(rules) ? rules : []);
+    } catch {
+      // Ignore optional rule query failure
+    }
+  }, [bridge]);
 
   useEffect(() => {
     let mounted = true;
@@ -164,6 +243,18 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       .catch(() => {
         // Ignore optional key read failure
       });
+    if (bridge.mode === "desktop") {
+      bridge
+        .listInstalledApps()
+        .then((apps) => {
+          if (mounted) {
+            setInstalledApps(Array.isArray(apps) ? apps : []);
+          }
+        })
+        .catch(() => {
+          // Ignore optional discovery error
+        });
+    }
     return () => {
       mounted = false;
     };
@@ -173,14 +264,12 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
     if (bridge.mode !== "desktop") {
       return;
     }
-    if (activeTab === "processes") {
-      bridge
-        .listProcesses()
-        .then((res) => {
-          setProcesses(res.processes);
-          setGroups(res.groups);
-        })
-        .catch((err: unknown) => setErrorText(err instanceof Error ? err.message : String(err)));
+    if (activeTab === "network") {
+      void refreshNetworkRules();
+    } else if (activeTab === "processes") {
+      void refreshProcesses().catch((err: unknown) =>
+        setErrorText(err instanceof Error ? err.message : String(err)),
+      );
     } else if (activeTab === "admin") {
       bridge
         .getAdminSnapshot()
@@ -191,12 +280,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         .getSandboxInfo()
         .then(setSandboxInfo)
         .catch((err: unknown) => setErrorText(err instanceof Error ? err.message : String(err)));
-      bridge
-        .listInstalledApps()
-        .then((apps) => setInstalledApps(Array.isArray(apps) ? apps : []))
-        .catch(() => {
-          // Non-fatal candidate list failure
-        });
+      void refreshInstalledApps();
       bridge
         .listSandboxApps()
         .then((rules) => setSandboxApps(Array.isArray(rules) ? rules : []))
@@ -207,7 +291,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         .then(setExtrasSnap)
         .catch((err: unknown) => setErrorText(err instanceof Error ? err.message : String(err)));
     }
-  }, [bridge, activeTab]);
+  }, [bridge, activeTab, refreshInstalledApps, refreshNetworkRules, refreshProcesses]);
 
   const handleScanSingleFile = useCallback(
     async (file: File): Promise<void> => {
@@ -215,10 +299,36 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       setErrorText(null);
       setVtReview(null);
       setLastScannedUrl(null);
+      setLastScannedDiskPath(null);
       try {
         const buffer = new Uint8Array(await file.arrayBuffer());
         const result = await bridge.scanBytes(file.name, buffer);
         setReport(result);
+        setDetailsOpen(true);
+        triggerPulse();
+      } catch (err) {
+        setErrorText(err instanceof Error ? err.message : String(err));
+      } finally {
+        setScanning(false);
+      }
+    },
+    [bridge, triggerPulse],
+  );
+
+  const handleScanPath = useCallback(
+    async (pathToScan: string): Promise<void> => {
+      const cleaned = pathToScan.trim();
+      if (!cleaned) {
+        return;
+      }
+      setScanning(true);
+      setErrorText(null);
+      setVtReview(null);
+      setLastScannedUrl(null);
+      try {
+        const result = await bridge.scanPath(cleaned);
+        setReport(result);
+        setLastScannedDiskPath(cleaned);
         setDetailsOpen(true);
         triggerPulse();
       } catch (err) {
@@ -236,6 +346,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       setErrorText(null);
       setVtReview(null);
       setLastScannedUrl(null);
+      setLastScannedDiskPath(null);
       try {
         const entries: VirtualFileInput[] = [];
         for (const file of fileList.slice(0, 200)) {
@@ -264,6 +375,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
     setScanning(true);
     setErrorText(null);
     setVtReview(null);
+    setLastScannedDiskPath(null);
     try {
       const cleanedUrl = repoUrl.trim();
       setLastScannedUrl(cleanedUrl);
@@ -282,6 +394,97 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       setScanning(false);
     }
   };
+
+  const handleScanOneProgram = useCallback(
+    async (app: InstalledAppCandidate): Promise<void> => {
+      setScanningProgramPath(app.executable_path);
+      setErrorText(null);
+      try {
+        const res = await bridge.scanPath(app.executable_path);
+        setProgramResults((prev) => ({
+          ...prev,
+          [app.executable_path]: res,
+        }));
+        triggerPulse();
+      } catch (err) {
+        setErrorText(err instanceof Error ? err.message : String(err));
+      } finally {
+        setScanningProgramPath(null);
+      }
+    },
+    [bridge, triggerPulse],
+  );
+
+  const handleScanProgramBatch = useCallback(
+    async (apps: InstalledAppCandidate[]): Promise<void> => {
+      if (apps.length === 0) {
+        return;
+      }
+      batchCancelRef.current = false;
+      setErrorText(null);
+      setBatchProgress({
+        done: 0,
+        total: apps.length,
+        active: true,
+        currentName: apps[0].name,
+      });
+
+      let completed = 0;
+      for (const app of apps) {
+        if (batchCancelRef.current) {
+          break;
+        }
+        setScanningProgramPath(app.executable_path);
+        setBatchProgress({
+          done: completed,
+          total: apps.length,
+          active: true,
+          currentName: app.name,
+        });
+        try {
+          const res = await bridge.scanPath(app.executable_path);
+          setProgramResults((prev) => ({
+            ...prev,
+            [app.executable_path]: res,
+          }));
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err);
+          const fallbackReport: ScanReport = {
+            target_name: app.name,
+            verdict: "not_fully_checked",
+            reasons: [`Scan could not finish cleanly: ${detail}`],
+            detected_type: "unknown_binary",
+            sha256: "",
+            blake3: "",
+            size_bytes: 0,
+            entropy: 0,
+            findings: [],
+            binary_info: null,
+            android_info: null,
+            truncated_reason: detail,
+            engine_profile: "desktop_full",
+            origin_hint: app.executable_path,
+            build_files_detected: [],
+          };
+          setProgramResults((prev) => ({
+            ...prev,
+            [app.executable_path]: fallbackReport,
+          }));
+        }
+        completed += 1;
+      }
+
+      setScanningProgramPath(null);
+      setBatchProgress({
+        done: completed,
+        total: apps.length,
+        active: false,
+        currentName: "",
+      });
+      triggerPulse();
+    },
+    [bridge, triggerPulse],
+  );
 
   const handleCheckVirusTotal = async (): Promise<void> => {
     if (!report) {
@@ -378,8 +581,10 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
     ev.preventDefault();
     setErrorText(null);
     try {
-      const msg = await bridge.applyNetworkBlock(`rule-${Date.now()}`, netAppPath, netMedium);
+      const secs = netDurationSecs ? Number(netDurationSecs) : null;
+      const msg = await bridge.applyNetworkBlock(`rule-${Date.now()}`, netAppPath, netMedium, secs);
       setStatusNote(msg);
+      await refreshNetworkRules();
       triggerPulse();
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : String(err));
@@ -397,6 +602,47 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       setErrorText(err instanceof Error ? err.message : String(err));
     }
   };
+
+  const confirmProcessAction = async (
+    action: "freeze" | "stop",
+    pids: number[],
+    label: string,
+  ): Promise<void> => {
+    try {
+      const preview = await bridge.previewGroupAction(action, pids);
+      const skippedText =
+        preview.skipped_critical_pids.length > 0
+          ? ` (${preview.skipped_critical_pids.length} critical OS PID(s) automatically protected)`
+          : "";
+      setPendingConfirm({
+        label: `${action === "freeze" ? "Freeze" : "Stop"} ${preview.target_pids.length} non-critical process(es) in ${label}?${skippedText}`,
+        run: async (): Promise<void> => {
+          const count = await bridge.mutateGroup(action, preview.target_pids);
+          setStatusNote(`${action === "freeze" ? "Frozen" : "Stopped"} ${count} process(es).`);
+          await refreshProcesses();
+        },
+      });
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const sortedReportFindings = useMemo(() => {
+    if (!report) {
+      return [];
+    }
+    return [...report.findings].sort(
+      (a, b) => (SEVERITY_ORDER[a.severity] ?? 99) - (SEVERITY_ORDER[b.severity] ?? 99),
+    );
+  }, [report]);
+
+  const filteredGroups = useMemo(() => {
+    const q = procFilter.trim().toLowerCase();
+    if (!q) {
+      return groups;
+    }
+    return groups.filter((g) => g.label.toLowerCase().includes(q) || g.match_basis.toLowerCase().includes(q));
+  }, [groups, procFilter]);
 
   return (
     <div className="vg-shell">
@@ -418,20 +664,38 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
           >
             <IconCrossfade
               active={theme === "dark"}
-              whenActive={<span>D</span>}
-              whenIdle={<span>L</span>}
+              whenActive={<SunSvg />}
+              whenIdle={<MoonSvg />}
               label={UI_STRINGS.themeToggleAria}
             />
             <span>{theme === "dark" ? UI_STRINGS.themeLightLabel : UI_STRINGS.themeDarkLabel}</span>
           </button>
-          <button
-            type="button"
-            data-testid="downloads.open"
-            data-frequency="occasional"
-            onClick={(): void => setDownloadsModalOpen(true)}
-          >
-            {UI_STRINGS.downloadsHeading}
-          </button>
+          {bridge.mode === "browser" ? (
+            <button
+              type="button"
+              data-testid="downloads.open"
+              data-frequency="occasional"
+              title={UI_STRINGS.tooltips.downloadsOpen}
+              onClick={(): void => setDownloadsModalOpen(true)}
+            >
+              {UI_STRINGS.downloadBtnLabel}
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="header.undo_all"
+              data-frequency="occasional"
+              title={UI_STRINGS.tooltips.headerUndoAll}
+              onClick={(): void => {
+                void bridge
+                  .undoAll()
+                  .then((cleared) => setStatusNote(`Cleared ${cleared} active VibeGuard rule(s).`))
+                  .catch((err: unknown) => setErrorText(err instanceof Error ? err.message : String(err)));
+              }}
+            >
+              {UI_STRINGS.desktop.undoAllBtn}
+            </button>
+          )}
         </div>
       </header>
 
@@ -442,6 +706,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
           data-frequency="frequent"
           className={activeTab === "check" ? "ui-btn-primary" : undefined}
           aria-pressed={activeTab === "check"}
+          title="Scan files, shortcuts, symlinks, local paths, GitHub repos, or installed programs"
           onClick={(): void => setActiveTab("check")}
         >
           {UI_STRINGS.tabs.check}
@@ -452,6 +717,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
           data-frequency="frequent"
           className={activeTab === "network" ? "ui-btn-primary" : undefined}
           aria-pressed={activeTab === "network"}
+          title="Block per-app network traffic with timers or enable panic lockdown"
           onClick={(): void => setActiveTab("network")}
         >
           {UI_STRINGS.tabs.network}
@@ -462,6 +728,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
           data-frequency="frequent"
           className={activeTab === "processes" ? "ui-btn-primary" : undefined}
           aria-pressed={activeTab === "processes"}
+          title="Inspect running process groups and parent/child process hierarchy"
           onClick={(): void => setActiveTab("processes")}
         >
           {UI_STRINGS.tabs.processes}
@@ -472,6 +739,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
           data-frequency="frequent"
           className={activeTab === "admin" ? "ui-btn-primary" : undefined}
           aria-pressed={activeTab === "admin"}
+          title="Inspect elevated processes and automatic startup items"
           onClick={(): void => setActiveTab("admin")}
         >
           {UI_STRINGS.tabs.admin}
@@ -482,6 +750,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
           data-frequency="frequent"
           className={activeTab === "sandbox" ? "ui-btn-primary" : undefined}
           aria-pressed={activeTab === "sandbox"}
+          title="Launch programs inside strict sandboxes or create always-sandbox wrappers"
           onClick={(): void => setActiveTab("sandbox")}
         >
           {UI_STRINGS.tabs.sandbox}
@@ -492,6 +761,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
           data-frequency="frequent"
           className={activeTab === "extras" ? "ui-btn-primary" : undefined}
           aria-pressed={activeTab === "extras"}
+          title="Watch Downloads folder and manage encrypted Quarantine Vault items"
           onClick={(): void => setActiveTab("extras")}
         >
           {UI_STRINGS.tabs.extras}
@@ -518,318 +788,550 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       )}
 
       {activeTab === "check" && (
-        <div className="vg-split">
-          <section className="vg-panel" aria-label="Input scanner">
-            <label
-              className="ui-file-dropzone"
-              data-dragging={dragging ? "true" : "false"}
-              data-testid="scan.dropzone"
-              onDragOver={(ev: React.DragEvent<HTMLLabelElement>): void => {
-                ev.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={(): void => setDragging(false)}
-              onDrop={handleDrop}
+        <div className="vg-stack-sm">
+          <div className="vg-toolbar" role="tablist" aria-label="Check scan modes">
+            <button
+              type="button"
+              data-testid="check.mode_single"
+              role="tab"
+              aria-selected={checkMode === "single"}
+              className={checkMode === "single" ? "ui-btn-primary" : undefined}
+              title={UI_STRINGS.tooltips.checkModeSingle}
+              onClick={(): void => setCheckMode("single")}
             >
-              <input
-                type="file"
-                className="ui-file-input"
-                data-testid="scan.file_input"
-                aria-label={UI_STRINGS.dropzoneTitle}
-                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => {
-                  const picked = ev.target.files?.[0];
-                  if (picked) {
-                    void handleScanSingleFile(picked);
-                  }
-                }}
-              />
-              <strong>{scanning ? UI_STRINGS.scanningLabel : UI_STRINGS.dropzoneTitle}</strong>
-              <span className="vg-muted-xs ui-selectable-text">{UI_STRINGS.dropzoneHint}</span>
-            </label>
+              {UI_STRINGS.checkModes.single}
+            </button>
+            <button
+              type="button"
+              data-testid="check.mode_programs"
+              role="tab"
+              aria-selected={checkMode === "programs"}
+              className={checkMode === "programs" ? "ui-btn-primary" : undefined}
+              title={UI_STRINGS.tooltips.checkModePrograms}
+              onClick={(): void => {
+                setCheckMode("programs");
+                if (bridge.mode === "desktop" && installedApps.length === 0) {
+                  void refreshInstalledApps();
+                }
+              }}
+            >
+              {bridge.mode === "desktop"
+                ? `${UI_STRINGS.checkModes.programs} (${installedApps.length})`
+                : UI_STRINGS.checkModes.programs}
+            </button>
+          </div>
 
-            <div className="vg-toolbar vg-mt-sm">
-              <button
-                type="button"
-                data-testid="scan.folder_btn"
-                data-frequency="occasional"
-                onClick={(): void => folderInputRef.current?.click()}
-              >
-                {UI_STRINGS.folderPickerLabel}
-              </button>
-              <input
-                ref={folderInputRef}
-                type="file"
-                className="ui-file-input"
-                data-testid="scan.folder_input"
-                aria-label={UI_STRINGS.folderPickerLabel}
-                // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-                // @ts-ignore webkitdirectory is supported in Chromium/Firefox/Safari
-                webkitdirectory=""
-                multiple
-                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => {
-                  const files = Array.from(ev.target.files || []);
-                  if (files.length > 0) {
-                    const root = files[0].webkitRelativePath.split("/")[0] || "selected-folder";
-                    void handleScanFolderFiles(root, files);
-                  }
-                }}
-              />
-            </div>
-
-            <form onSubmit={handleScanRepoUrl} className="vg-toolbar vg-mt-md">
-              <label htmlFor="scan.repo_input" className="vg-label-full">
-                {UI_STRINGS.repoInputLabel}
-              </label>
-              <input
-                id="scan.repo_input"
-                data-testid="scan.repo_input"
-                type="url"
-                value={repoUrl}
-                placeholder={UI_STRINGS.repoInputPlaceholder}
-                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setRepoUrl(ev.target.value)}
-                className="vg-input-grow"
-              />
-              <button
-                type="submit"
-                data-testid="scan.repo_submit"
-                className="ui-btn-primary"
-                disabled={scanning || !repoUrl.trim()}
-                title={UI_STRINGS.tooltips.repoScan}
-              >
-                {UI_STRINGS.repoScanBtn}
-              </button>
-            </form>
-
-            <div className="vg-mt-md">
-              <MoreOptionsMenu label={UI_STRINGS.moreOptionsLabel}>
-                <div className="vg-stack-sm">
-                  {capabilities.map((cap) => (
-                    <div key={cap.feature} className="vg-row-divider">
-                      <div className="vg-flex-between">
-                        <strong>{cap.feature}</strong>
-                        <span className="vg-badge" data-tone={cap.level === "full" ? "clean" : "partial"}>
-                          {cap.level}
-                        </span>
-                      </div>
-                      <div className="vg-muted-xs ui-selectable-text">{cap.reason}</div>
-                    </div>
-                  ))}
+          {checkMode === "programs" ? (
+            bridge.mode === "browser" ? (
+              <section className="vg-panel vg-stack-sm" aria-label={UI_STRINGS.impossibleTitle}>
+                <h2 className="vg-title-md">{UI_STRINGS.impossibleTitle}</h2>
+                <p className="ui-selectable-text">{UI_STRINGS.impossibleBody}</p>
+                <div>
+                  <button
+                    type="button"
+                    data-testid="programs.open_downloads"
+                    className="ui-btn-primary"
+                    title={UI_STRINGS.tooltips.downloadsOpen}
+                    onClick={(): void => setDownloadsModalOpen(true)}
+                  >
+                    {UI_STRINGS.downloadBtnLabel}
+                  </button>
                 </div>
-              </MoreOptionsMenu>
-            </div>
-          </section>
-
-          <section className="vg-panel" aria-label="Inspection dossier">
-            {!report ? (
-              <p className="vg-muted-sm ui-selectable-text">
-                Select a file, package, archive, folder, or public GitHub URL to inspect content without executing it.
-              </p>
+              </section>
             ) : (
-              <RubberBandScroll>
-                <div {...pulseProps} className={`${pulseProps.className} vg-flex-between`}>
-                  <div>
-                    <h2 className="vg-title-md">{report.target_name}</h2>
-                    <div className="vg-mono vg-muted-sm">
-                      {report.detected_type} | {report.size_bytes} bytes | entropy {report.entropy.toFixed(2)}
-                    </div>
-                  </div>
-                  <span className="vg-badge" data-testid="report.verdict" data-tone={verdictTone(report.verdict)}>
-                    {UI_STRINGS.verdicts[report.verdict]}
-                  </span>
+              <InstalledProgramsPanel
+                installedApps={installedApps}
+                resultsByPath={programResults}
+                scanningPath={scanningProgramPath}
+                batchProgress={batchProgress}
+                onRefresh={(): void => {
+                  void refreshInstalledApps();
+                }}
+                onScanOne={handleScanOneProgram}
+                onScanBatch={handleScanProgramBatch}
+                onCancelBatch={(): void => {
+                  batchCancelRef.current = true;
+                }}
+                onOpenDossier={(selectedReport, exePath): void => {
+                  setReport(selectedReport);
+                  setLastScannedDiskPath(exePath);
+                  setManualPath(exePath);
+                  setCheckMode("single");
+                  setDetailsOpen(true);
+                }}
+                onRunSandbox={(exePath, appName): void => {
+                  setSandboxExe(exePath);
+                  setSandboxAppName(appName);
+                  setActiveTab("sandbox");
+                }}
+                onBlockNetwork={(exePath): void => {
+                  setNetAppPath(exePath);
+                  setActiveTab("network");
+                }}
+              />
+            )
+          ) : (
+            <div className="vg-split">
+              <section className="vg-panel vg-stack-sm" aria-label="Input scanner">
+                <div className="vg-guide-banner ui-selectable-text">{UI_STRINGS.pageGuides.checkSingle}</div>
+
+                <label
+                  className="ui-file-dropzone"
+                  data-dragging={dragging ? "true" : "false"}
+                  data-testid="scan.dropzone"
+                  onDragOver={(ev: React.DragEvent<HTMLLabelElement>): void => {
+                    ev.preventDefault();
+                    setDragging(true);
+                  }}
+                  onDragLeave={(): void => setDragging(false)}
+                  onDrop={handleDrop}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    className="ui-file-input"
+                    data-testid="scan.file_input"
+                    aria-label={UI_STRINGS.dropzoneTitle}
+                    onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => {
+                      const picked = ev.target.files?.[0];
+                      if (picked) {
+                        void handleScanSingleFile(picked);
+                      }
+                    }}
+                  />
+                  <strong>{scanning ? UI_STRINGS.scanningLabel : UI_STRINGS.dropzoneTitle}</strong>
+                  <span className="vg-muted-xs ui-selectable-text">{UI_STRINGS.dropzoneHint}</span>
+                </label>
+
+                <div className="vg-toolbar">
+                  <button
+                    type="button"
+                    data-testid="scan.browse_file_btn"
+                    data-frequency="occasional"
+                    title={UI_STRINGS.tooltips.browseFile}
+                    onClick={(): void => fileInputRef.current?.click()}
+                  >
+                    {UI_STRINGS.browseFileLabel}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="scan.folder_btn"
+                    data-frequency="occasional"
+                    title={UI_STRINGS.tooltips.browseFolder}
+                    onClick={(): void => folderInputRef.current?.click()}
+                  >
+                    {UI_STRINGS.folderPickerLabel}
+                  </button>
+                  <input
+                    ref={folderInputRef}
+                    type="file"
+                    className="ui-file-input"
+                    data-testid="scan.folder_input"
+                    aria-label={UI_STRINGS.folderPickerLabel}
+                    // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+                    // @ts-ignore webkitdirectory is supported in Chromium/Firefox/Safari
+                    webkitdirectory=""
+                    multiple
+                    onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => {
+                      const files = Array.from(ev.target.files || []);
+                      if (files.length > 0) {
+                        const root = files[0].webkitRelativePath.split("/")[0] || "selected-folder";
+                        void handleScanFolderFiles(root, files);
+                      }
+                    }}
+                  />
                 </div>
 
-                <ul className="vg-list-reasons">
-                  {report.reasons.map((reason) => (
-                    <li key={reason} className="ui-selectable-text">
-                      {reason}
-                    </li>
-                  ))}
-                </ul>
-
-                {report.build_files_detected.length > 0 && (
-                  <div className="vg-panel vg-panel-warn">
-                    <strong>Build scripts detected</strong>
-                    <p className="vg-muted-sm ui-selectable-text">
-                      Found {report.build_files_detected.join(", ")}. Run builds inside an isolated sandbox only.
-                    </p>
-                  </div>
-                )}
-
-                <div className="vg-toolbar vg-mt-sm">
-                  <button
-                    type="button"
-                    data-testid="report.toggle_details"
-                    data-frequency="frequent"
-                    onClick={(): void => setDetailsOpen((prev) => !prev)}
-                  >
-                    {detailsOpen ? "Hide technical details" : "Show technical details"}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="report.export_json"
-                    title={UI_STRINGS.tooltips.exportJson}
-                    onClick={(): void => exportScanReportJson(report)}
-                  >
-                    {UI_STRINGS.exportJsonLabel}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="report.export_md"
-                    title={UI_STRINGS.tooltips.exportMd}
-                    onClick={(): void => exportScanReportMarkdown(report)}
-                  >
-                    {UI_STRINGS.exportMdLabel}
-                  </button>
-                </div>
-
-                <ExpandMorph open={detailsOpen}>
-                  <div className="vg-stack-sm vg-mt-sm">
-                    <div className="vg-mono ui-selectable-text">SHA-256: {report.sha256}</div>
-                    <div className="vg-mono ui-selectable-text">BLAKE3: {report.blake3}</div>
-
-                    <div className="vg-row-divider vg-stack-sm" data-testid="virustotal.section">
-                      <strong>{UI_STRINGS.virustotal.heading}</strong>
-                      <p className="vg-muted-xs ui-selectable-text">
-                        {report.detected_type === "source_repo" && lastScannedUrl
-                          ? UI_STRINGS.virustotal.repoInstructions
-                          : UI_STRINGS.virustotal.fileInstructions}
-                      </p>
-                      <div className="vg-toolbar">
-                        <a
-                          data-testid="virustotal.report_link"
-                          href={
-                            report.detected_type === "source_repo" && lastScannedUrl
-                              ? buildVirusTotalSearchUrl(lastScannedUrl)
-                              : buildVirusTotalFileUrl(report.sha256)
-                          }
-                          target="_blank"
-                          rel="noreferrer"
-                          className="ui-btn"
+                <form
+                  onSubmit={(ev: React.FormEvent<HTMLFormElement>): void => {
+                    ev.preventDefault();
+                    void handleScanPath(manualPath);
+                  }}
+                  className="vg-row-divider vg-stack-sm"
+                >
+                  <label htmlFor="scan.path_input" className="vg-label-full">
+                    {UI_STRINGS.manualPathLabel}
+                  </label>
+                  {bridge.mode === "browser" ? (
+                    <span className="vg-muted-xs ui-selectable-text">{UI_STRINGS.manualPathBrowserNote}</span>
+                  ) : null}
+                  <div className="vg-toolbar">
+                    <input
+                      id="scan.path_input"
+                      data-testid="scan.path_input"
+                      type="text"
+                      disabled={bridge.mode === "browser"}
+                      value={manualPath}
+                      placeholder={UI_STRINGS.manualPathPlaceholder}
+                      title={
+                        bridge.mode === "browser"
+                          ? UI_STRINGS.manualPathBrowserNote
+                          : UI_STRINGS.manualPathLabel
+                      }
+                      onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
+                        setManualPath(ev.target.value)
+                      }
+                      className="vg-input-grow"
+                    />
+                    {bridge.mode === "desktop" && (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="scan.path_browse"
+                          title={UI_STRINGS.tooltips.browsePath}
+                          onClick={(): void => {
+                            void bridge
+                              .pickScanTarget()
+                              .then((picked) => {
+                                if (picked) {
+                                  setManualPath(picked);
+                                }
+                              })
+                              .catch((err: unknown) =>
+                                setErrorText(err instanceof Error ? err.message : String(err)),
+                              );
+                          }}
                         >
-                          {report.detected_type === "source_repo" && lastScannedUrl
-                            ? UI_STRINGS.virustotal.openSearchBtn
-                            : UI_STRINGS.virustotal.openReportBtn}
-                        </a>
-                        {report.detected_type !== "source_repo" && (
-                          <button
-                            type="button"
-                            data-testid="virustotal.check_btn"
-                            disabled={vtChecking}
-                            onClick={(): void => {
-                              void handleCheckVirusTotal();
-                            }}
-                          >
-                            {vtChecking
-                              ? UI_STRINGS.virustotal.checkingLabel
-                              : UI_STRINGS.virustotal.checkHashBtn}
-                          </button>
-                        )}
-                      </div>
+                          {UI_STRINGS.browsePathBtn}
+                        </button>
+                        <button
+                          type="submit"
+                          data-testid="scan.path_submit"
+                          className="ui-btn-primary"
+                          disabled={scanning || !manualPath.trim()}
+                          title={UI_STRINGS.tooltips.scanPath}
+                        >
+                          {UI_STRINGS.scanPathBtn}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </form>
 
-                      {vtReview && (
-                        <div className="vg-panel" data-testid="virustotal.result">
-                          <div className="vg-muted-sm ui-selectable-text">
-                            <strong>{vtReview.summary}</strong>
+                <form onSubmit={handleScanRepoUrl} className="vg-row-divider vg-toolbar">
+                  <label htmlFor="scan.repo_input" className="vg-label-full">
+                    {UI_STRINGS.repoInputLabel}
+                  </label>
+                  <input
+                    id="scan.repo_input"
+                    data-testid="scan.repo_input"
+                    type="url"
+                    value={repoUrl}
+                    placeholder={UI_STRINGS.repoInputPlaceholder}
+                    onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setRepoUrl(ev.target.value)}
+                    className="vg-input-grow"
+                  />
+                  <button
+                    type="submit"
+                    data-testid="scan.repo_submit"
+                    className="ui-btn-primary"
+                    disabled={scanning || !repoUrl.trim()}
+                    title={UI_STRINGS.tooltips.repoScan}
+                  >
+                    {UI_STRINGS.repoScanBtn}
+                  </button>
+                </form>
+
+                <div className="vg-row-divider">
+                  <MoreOptionsMenu
+                    label={UI_STRINGS.moreOptionsLabel}
+                    tooltip={UI_STRINGS.tooltips.moreToggle}
+                  >
+                    <div className="vg-stack-sm">
+                      {capabilities.map((cap) => (
+                        <div key={cap.feature} className="vg-row-divider">
+                          <div className="vg-flex-between">
+                            <strong>{cap.feature}</strong>
+                            <span className="vg-badge" data-tone={cap.level === "full" ? "clean" : "partial"}>
+                              {cap.level}
+                            </span>
                           </div>
-                          {vtReview.flagged_vendors.length > 0 && (
-                            <div className="vg-muted-xs ui-selectable-text">
-                              Flagged by: {vtReview.flagged_vendors.join(", ")}
-                            </div>
-                          )}
-                          <div className="vg-muted-xs ui-selectable-text">{vtReview.instructions}</div>
-                          {vtReview.status === "not_found" && (
-                            <div className="vg-mt-sm">
-                              <a
-                                data-testid="virustotal.upload_btn"
-                                href={vtReview.upload_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="ui-btn"
-                              >
-                                {UI_STRINGS.virustotal.uploadBtn}
-                              </a>
-                            </div>
-                          )}
+                          <div className="vg-muted-xs ui-selectable-text">{cap.reason}</div>
                         </div>
-                      )}
+                      ))}
+                    </div>
+                  </MoreOptionsMenu>
+                </div>
+              </section>
 
-                      <MoreOptionsMenu label={UI_STRINGS.virustotal.keyLabel}>
-                        <div className="vg-toolbar">
-                          <input
-                            id="vt.api_key_input"
-                            data-testid="vt.api_key_input"
-                            type="password"
-                            aria-label={UI_STRINGS.virustotal.keyLabel}
-                            placeholder={UI_STRINGS.virustotal.keyPlaceholder}
-                            value={vtApiKey}
-                            onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
-                              setVtApiKey(ev.target.value)
-                            }
-                            className="vg-input-grow"
-                          />
-                          <button
-                            type="button"
-                            data-testid="vt.save_key_btn"
-                            onClick={(): void => {
-                              void handleSaveVtApiKey();
-                            }}
-                          >
-                            {UI_STRINGS.virustotal.saveKeyBtn}
-                          </button>
+              <section className="vg-panel" aria-label="Inspection dossier">
+                {!report ? (
+                  <p className="vg-muted-sm ui-selectable-text">
+                    Select a file, package, archive, shortcut, folder, local path, or public GitHub URL to inspect content without executing it.
+                  </p>
+                ) : (
+                  <RubberBandScroll>
+                    <div {...pulseProps} className={`${pulseProps.className} vg-flex-between`}>
+                      <div>
+                        <h2 className="vg-title-md">{report.target_name}</h2>
+                        <div className="vg-mono vg-muted-sm">
+                          {report.detected_type} | {report.size_bytes} bytes | entropy {report.entropy.toFixed(2)}
                         </div>
-                      </MoreOptionsMenu>
+                      </div>
+                      <span className="vg-badge" data-testid="report.verdict" data-tone={verdictTone(report.verdict)}>
+                        {UI_STRINGS.verdicts[report.verdict]}
+                      </span>
                     </div>
 
-                    {report.android_info && (
-                      <div className="vg-row-divider">
-                        <strong>Android Package Audit</strong>
-                        <div className="vg-muted-sm ui-selectable-text">
-                          Package: {report.android_info.package_name || "unknown"} | High-risk permissions:{" "}
-                          {report.android_info.high_risk_permissions.join(", ") || "none"} | Trackers:{" "}
-                          {report.android_info.trackers_detected.join(", ") || "none"} | Dynamic loading:{" "}
-                          {report.android_info.dynamic_code_loading.join(", ") || "none"}
-                        </div>
+                    {report.origin_hint && (
+                      <div className="vg-mono vg-muted-xs ui-selectable-text vg-mt-sm">
+                        Origin / Resolved path: {report.origin_hint}
                       </div>
                     )}
-                    {report.findings.map((finding, idx) => (
-                      <div key={`${finding.id}-${idx}`} className="vg-row-divider">
-                        <strong>
-                          [{finding.severity}] {finding.title}
-                        </strong>
-                        <div className="vg-muted-sm ui-selectable-text">
-                          {finding.detail} ({finding.path})
-                        </div>
+
+                    <ul className="vg-list-reasons">
+                      {report.reasons.map((reason) => (
+                        <li key={reason} className="ui-selectable-text">
+                          {reason}
+                        </li>
+                      ))}
+                    </ul>
+
+                    {report.build_files_detected.length > 0 && (
+                      <div className="vg-panel vg-panel-warn">
+                        <strong>Build scripts detected</strong>
+                        <p className="vg-muted-sm ui-selectable-text">
+                          Found {report.build_files_detected.join(", ")}. Run builds inside an isolated sandbox only.
+                        </p>
                       </div>
-                    ))}
-                  </div>
-                </ExpandMorph>
-              </RubberBandScroll>
-            )}
-          </section>
+                    )}
+
+                    <div className="vg-toolbar vg-mt-sm">
+                      <button
+                        type="button"
+                        data-testid="report.toggle_details"
+                        data-frequency="frequent"
+                        title={UI_STRINGS.tooltips.toggleDetails}
+                        onClick={(): void => setDetailsOpen((prev) => !prev)}
+                      >
+                        {detailsOpen ? "Hide details" : "Show details"}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="report.export_json"
+                        title={UI_STRINGS.tooltips.exportJson}
+                        onClick={(): void => exportScanReportJson(report)}
+                      >
+                        {UI_STRINGS.exportJsonLabel}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="report.export_md"
+                        title={UI_STRINGS.tooltips.exportMd}
+                        onClick={(): void => exportScanReportMarkdown(report)}
+                      >
+                        {UI_STRINGS.exportMdLabel}
+                      </button>
+                      {bridge.mode === "desktop" && lastScannedDiskPath && (
+                        <>
+                          <button
+                            type="button"
+                            data-testid="report.sandbox_btn"
+                            title={UI_STRINGS.tooltips.quickSandbox}
+                            onClick={(): void => {
+                              setSandboxExe(lastScannedDiskPath);
+                              setSandboxAppName(report.target_name);
+                              setActiveTab("sandbox");
+                            }}
+                          >
+                            Run in Sandbox
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="report.block_net_btn"
+                            title={UI_STRINGS.tooltips.quickBlockNet}
+                            onClick={(): void => {
+                              setNetAppPath(lastScannedDiskPath);
+                              setActiveTab("network");
+                            }}
+                          >
+                            Block Network
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="report.quarantine_btn"
+                            className="ui-btn-danger"
+                            title={UI_STRINGS.tooltips.quickQuarantine}
+                            onClick={(): void =>
+                              setPendingConfirm({
+                                label: `Move ${lastScannedDiskPath} into non-executable quarantine vault?`,
+                                run: async (): Promise<void> => {
+                                  const rec = await bridge.quarantineFile(
+                                    lastScannedDiskPath,
+                                    report.reasons[0] || "Manual quarantine",
+                                  );
+                                  setStatusNote(`Quarantined to ${rec.vault_path}`);
+                                },
+                              })
+                            }
+                          >
+                            Quarantine file
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    <ExpandMorph open={detailsOpen}>
+                      <div className="vg-stack-sm vg-mt-sm">
+                        <div className="vg-mono ui-selectable-text">SHA-256: {report.sha256}</div>
+                        <div className="vg-mono ui-selectable-text">BLAKE3: {report.blake3}</div>
+
+                        <div className="vg-row-divider vg-stack-sm" data-testid="virustotal.section">
+                          <strong>{UI_STRINGS.virustotal.heading}</strong>
+                          <p className="vg-muted-xs ui-selectable-text">
+                            {report.detected_type === "source_repo" && lastScannedUrl
+                              ? UI_STRINGS.virustotal.repoInstructions
+                              : UI_STRINGS.virustotal.fileInstructions}
+                          </p>
+                          <div className="vg-toolbar">
+                            <a
+                              data-testid="virustotal.report_link"
+                              href={
+                                report.detected_type === "source_repo" && lastScannedUrl
+                                  ? buildVirusTotalSearchUrl(lastScannedUrl)
+                                  : buildVirusTotalFileUrl(report.sha256)
+                              }
+                              target="_blank"
+                              rel="noreferrer"
+                              title={UI_STRINGS.tooltips.vtOpenReport}
+                              className="ui-btn"
+                            >
+                              {report.detected_type === "source_repo" && lastScannedUrl
+                                ? UI_STRINGS.virustotal.openSearchBtn
+                                : UI_STRINGS.virustotal.openReportBtn}
+                            </a>
+                            {report.detected_type !== "source_repo" && report.sha256 && (
+                              <button
+                                type="button"
+                                data-testid="virustotal.check_btn"
+                                disabled={vtChecking}
+                                title={UI_STRINGS.tooltips.vtCheckHash}
+                                onClick={(): void => {
+                                  void handleCheckVirusTotal();
+                                }}
+                              >
+                                {vtChecking
+                                  ? UI_STRINGS.virustotal.checkingLabel
+                                  : UI_STRINGS.virustotal.checkHashBtn}
+                              </button>
+                            )}
+                          </div>
+
+                          {vtReview && (
+                            <div className="vg-panel" data-testid="virustotal.result">
+                              <div className="vg-muted-sm ui-selectable-text">
+                                <strong>{vtReview.summary}</strong>
+                              </div>
+                              {vtReview.flagged_vendors.length > 0 && (
+                                <div className="vg-muted-xs ui-selectable-text">
+                                  Flagged by: {vtReview.flagged_vendors.join(", ")}
+                                </div>
+                              )}
+                              <div className="vg-muted-xs ui-selectable-text">{vtReview.instructions}</div>
+                              {vtReview.status === "not_found" && (
+                                <div className="vg-mt-sm">
+                                  <a
+                                    data-testid="virustotal.upload_btn"
+                                    href={vtReview.upload_url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    title={UI_STRINGS.tooltips.vtUploadOpen}
+                                    className="ui-btn"
+                                  >
+                                    {UI_STRINGS.virustotal.uploadBtn}
+                                  </a>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          <MoreOptionsMenu
+                            label={UI_STRINGS.virustotal.keyLabel}
+                            tooltip="Show or hide optional VirusTotal API v3 key settings"
+                          >
+                            <div className="vg-toolbar">
+                              <input
+                                id="vt.api_key_input"
+                                data-testid="vt.api_key_input"
+                                type="password"
+                                aria-label={UI_STRINGS.virustotal.keyLabel}
+                                placeholder={UI_STRINGS.virustotal.keyPlaceholder}
+                                value={vtApiKey}
+                                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
+                                  setVtApiKey(ev.target.value)
+                                }
+                                className="vg-input-grow"
+                              />
+                              <button
+                                type="button"
+                                data-testid="vt.save_key_btn"
+                                title={UI_STRINGS.tooltips.vtSaveKey}
+                                onClick={(): void => {
+                                  void handleSaveVtApiKey();
+                                }}
+                              >
+                                {UI_STRINGS.virustotal.saveKeyBtn}
+                              </button>
+                            </div>
+                          </MoreOptionsMenu>
+                        </div>
+
+                        {report.android_info && (
+                          <div className="vg-row-divider">
+                            <strong>Android Package Audit</strong>
+                            <div className="vg-muted-sm ui-selectable-text">
+                              Package: {report.android_info.package_name || "unknown"} | High-risk permissions:{" "}
+                              {report.android_info.high_risk_permissions.join(", ") || "none"} | Trackers:{" "}
+                              {report.android_info.trackers_detected.join(", ") || "none"} | Dynamic loading:{" "}
+                              {report.android_info.dynamic_code_loading.join(", ") || "none"}
+                            </div>
+                          </div>
+                        )}
+                        {sortedReportFindings.map((finding, idx) => (
+                          <div key={`${finding.id}-${idx}`} className="vg-row-divider">
+                            <strong>
+                              [{finding.severity}] {finding.title}
+                            </strong>
+                            <div className="vg-muted-sm ui-selectable-text">
+                              {finding.detail} ({finding.path})
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </ExpandMorph>
+                  </RubberBandScroll>
+                )}
+              </section>
+            </div>
+          )}
         </div>
       )}
 
       {activeTab !== "check" && (
         <section className="vg-panel" aria-label={activeTab}>
           {bridge.mode === "browser" ? (
-            <div>
+            <div className="vg-stack-sm">
               <h2 className="vg-title-md">{UI_STRINGS.impossibleTitle}</h2>
               <p className="ui-selectable-text">{UI_STRINGS.impossibleBody}</p>
-              <button
-                type="button"
-                data-testid="browser.open_downloads"
-                className="ui-btn-primary"
-                onClick={(): void => setDownloadsModalOpen(true)}
-              >
-                {UI_STRINGS.downloadsHeading}
-              </button>
+              <div>
+                <button
+                  type="button"
+                  data-testid="browser.open_downloads"
+                  className="ui-btn-primary"
+                  title={UI_STRINGS.tooltips.downloadsOpen}
+                  onClick={(): void => setDownloadsModalOpen(true)}
+                >
+                  {UI_STRINGS.downloadBtnLabel}
+                </button>
+              </div>
             </div>
           ) : (
-            <div>
+            <div className="vg-stack-sm">
               <h2 className="vg-title-md">{UI_STRINGS.tabs[activeTab]}</h2>
 
               {activeTab === "network" && (
-                <div className="vg-stack-sm vg-mt-sm">
+                <div className="vg-stack-sm">
+                  <div className="vg-guide-banner ui-selectable-text">{UI_STRINGS.pageGuides.network}</div>
                   <form onSubmit={handleNetApply} className="vg-toolbar">
                     <input
                       id="net.app_input"
@@ -843,6 +1345,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                     <button
                       type="button"
                       data-testid="net.browse_btn"
+                      title={UI_STRINGS.tooltips.netBrowse}
                       onClick={(): void => {
                         void bridge
                           .pickExecutable()
@@ -868,12 +1371,24 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                       <option value="wired">Wired</option>
                       <option value="mobile_data">Mobile data</option>
                     </select>
+                    <select
+                      id="net.duration_select"
+                      data-testid="net.duration_select"
+                      aria-label={UI_STRINGS.desktop.netDurationLabel}
+                      value={netDurationSecs}
+                      onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void => setNetDurationSecs(ev.target.value)}
+                    >
+                      <option value="">Until unblocked</option>
+                      <option value="600">10 minutes</option>
+                      <option value="3600">1 hour</option>
+                      <option value="14400">4 hours</option>
+                    </select>
                     <button
                       type="submit"
                       data-testid="net.apply_block"
                       className="ui-btn-primary"
                       disabled={!netAppPath.trim()}
-                      title={UI_STRINGS.tooltips.applyNetBlock}
+                      title={UI_STRINGS.tooltips.netApplyBlock}
                     >
                       {UI_STRINGS.desktop.netApplyBtn}
                     </button>
@@ -883,7 +1398,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                       type="button"
                       data-testid="net.panic_btn"
                       className="ui-btn-danger"
-                      title={UI_STRINGS.tooltips.panicBtn}
+                      title={UI_STRINGS.tooltips.netPanic}
                       onClick={(): void =>
                         setPendingConfirm({
                           label: "Block all non-essential outbound traffic now?",
@@ -899,77 +1414,231 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                     <button
                       type="button"
                       data-testid="net.undo_all"
-                      title={UI_STRINGS.tooltips.undoAll}
+                      title={UI_STRINGS.tooltips.netUndoAll}
                       onClick={(): void => {
-                        void bridge.undoAll().then((cleared) => setStatusNote(`Cleared ${cleared} active rule(s).`));
+                        void bridge
+                          .undoAll()
+                          .then(async (cleared) => {
+                            setStatusNote(`Cleared ${cleared} active rule(s).`);
+                            await refreshNetworkRules();
+                          });
                       }}
                     >
                       {UI_STRINGS.desktop.undoAllBtn}
                     </button>
                   </div>
+
+                  <div className="vg-row-divider vg-stack-sm">
+                    <strong>Active Firewall Block Rules</strong>
+                    {netRules.filter((r) => r.active).length === 0 ? (
+                      <p className="vg-muted-sm ui-selectable-text">No active per-app firewall blocks.</p>
+                    ) : (
+                      netRules
+                        .filter((r) => r.active)
+                        .map((rule) => (
+                          <div key={rule.id} className="vg-row-divider vg-flex-between">
+                            <div>
+                              <div className="vg-mono vg-muted-sm ui-selectable-text">{rule.target}</div>
+                              <div className="vg-muted-xs ui-selectable-text">
+                                Medium: {rule.medium}
+                                {rule.expires_at_unix
+                                  ? ` | Expires at ${new Date(rule.expires_at_unix * 1000).toLocaleTimeString()}`
+                                  : " | Persistent"}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              data-testid="net.clear_rule"
+                              title={UI_STRINGS.tooltips.netUnblock}
+                              onClick={(): void => {
+                                void bridge
+                                  .clearNetworkBlock(rule.id)
+                                  .then(async (msg) => {
+                                    setStatusNote(msg);
+                                    await refreshNetworkRules();
+                                  })
+                                  .catch((err: unknown) =>
+                                    setErrorText(err instanceof Error ? err.message : String(err)),
+                                  );
+                              }}
+                            >
+                              Unblock
+                            </button>
+                          </div>
+                        ))
+                    )}
+                  </div>
                 </div>
               )}
 
               {activeTab === "processes" && (
-                <div className="vg-stack-sm vg-mt-sm">
+                <div className="vg-stack-sm">
+                  <div className="vg-guide-banner ui-selectable-text">{UI_STRINGS.pageGuides.processes}</div>
+                  <div className="vg-toolbar">
+                    <input
+                      id="proc.search"
+                      data-testid="proc.search"
+                      type="search"
+                      value={procFilter}
+                      aria-label="Filter process groups"
+                      placeholder="Filter groups by app, publisher, or folder..."
+                      onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setProcFilter(ev.target.value)}
+                      className="vg-input-grow"
+                    />
+                    <button
+                      type="button"
+                      data-testid="proc.view_toggle"
+                      title={UI_STRINGS.tooltips.procViewToggle}
+                      onClick={(): void => setProcView((prev) => (prev === "groups" ? "tree" : "groups"))}
+                    >
+                      {procView === "groups" ? "Show Process Tree" : "Show Process Groups"}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="proc.refresh"
+                      title={UI_STRINGS.tooltips.procRefresh}
+                      onClick={(): void => {
+                        void refreshProcesses().catch((err: unknown) =>
+                          setErrorText(err instanceof Error ? err.message : String(err)),
+                        );
+                      }}
+                    >
+                      Refresh
+                    </button>
+                  </div>
+
                   <p className="vg-muted-sm ui-selectable-text">
                     Loaded {processes.length} processes across {groups.length} groups. Similar-name matches are marked hint only.
                   </p>
-                  {groups.slice(0, 12).map((grp) => (
-                    <div key={grp.group_id} className="vg-row-divider vg-flex-between">
-                      <div>
-                        <strong>{grp.label}</strong>{" "}
-                        <span className="vg-badge" data-tone={grp.name_hint_only ? "partial" : "clean"}>
-                          {grp.name_hint_only ? "Name hint only" : grp.match_basis} ({grp.pids.length})
-                        </span>
+
+                  {procView === "tree" ? (
+                    <ProcessTreeView nodes={processTree} />
+                  ) : (
+                    filteredGroups.slice(0, 20).map((grp) => (
+                      <div key={grp.group_id} className="vg-row-divider vg-flex-between">
+                        <div>
+                          <strong>{grp.label}</strong>{" "}
+                          <span className="vg-badge" data-tone={grp.name_hint_only ? "partial" : "clean"}>
+                            {grp.name_hint_only ? "Name hint only" : grp.match_basis} ({grp.pids.length})
+                          </span>
+                        </div>
+                        <div className="vg-toolbar">
+                          <button
+                            type="button"
+                            data-testid="proc.freeze_btn"
+                            title={UI_STRINGS.tooltips.procFreeze}
+                            onClick={(): void => {
+                              void confirmProcessAction("freeze", grp.pids, grp.label);
+                            }}
+                          >
+                            {UI_STRINGS.desktop.freezeBtn}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="proc.resume_btn"
+                            title={UI_STRINGS.tooltips.procResume}
+                            onClick={(): void => {
+                              void bridge
+                                .mutateGroup("resume", grp.pids)
+                                .then((n) => setStatusNote(`Resumed ${n} process(es).`))
+                                .catch((err: unknown) =>
+                                  setErrorText(err instanceof Error ? err.message : String(err)),
+                                );
+                            }}
+                          >
+                            {UI_STRINGS.desktop.resumeBtn}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="proc.stop_btn"
+                            className="ui-btn-danger"
+                            title={UI_STRINGS.tooltips.procStop}
+                            onClick={(): void => {
+                              void confirmProcessAction("stop", grp.pids, grp.label);
+                            }}
+                          >
+                            {UI_STRINGS.desktop.stopBtn}
+                          </button>
+                        </div>
                       </div>
-                      <div className="vg-toolbar">
-                        <button
-                          type="button"
-                          data-testid="proc.freeze_btn"
-                          onClick={(): void => {
-                            void bridge.mutateGroup("freeze", grp.pids).then((n) => setStatusNote(`Frozen ${n} process(es).`));
-                          }}
-                        >
-                          {UI_STRINGS.desktop.freezeBtn}
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="proc.resume_btn"
-                          onClick={(): void => {
-                            void bridge.mutateGroup("resume", grp.pids).then((n) => setStatusNote(`Resumed ${n} process(es).`));
-                          }}
-                        >
-                          {UI_STRINGS.desktop.resumeBtn}
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="proc.stop_btn"
-                          className="ui-btn-danger"
-                          onClick={(): void =>
-                            setPendingConfirm({
-                              label: `Stop ${grp.pids.length} process(es) in ${grp.label}?`,
-                              run: async (): Promise<void> => {
-                                const stopped = await bridge.mutateGroup("stop", grp.pids);
-                                setStatusNote(`Stopped ${stopped} process(es).`);
-                              },
-                            })
-                          }
-                        >
-                          {UI_STRINGS.desktop.stopBtn}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    ))
+                  )}
                 </div>
               )}
 
               {activeTab === "admin" && (
-                <div className="vg-stack-sm vg-mt-sm">
+                <div className="vg-stack-sm">
+                  <div className="vg-guide-banner ui-selectable-text">{UI_STRINGS.pageGuides.admin}</div>
+                  <div className="vg-toolbar">
+                    <button
+                      type="button"
+                      data-testid="admin.refresh"
+                      title={UI_STRINGS.tooltips.adminRefresh}
+                      onClick={(): void => {
+                        void bridge
+                          .getAdminSnapshot()
+                          .then(setAdminSnap)
+                          .catch((err: unknown) =>
+                            setErrorText(err instanceof Error ? err.message : String(err)),
+                          );
+                      }}
+                    >
+                      Refresh admin snapshot
+                    </button>
+                  </div>
                   <p className="vg-muted-sm ui-selectable-text">
                     {adminSnap?.remediation_note || "Inspecting elevated processes and startup entries..."}
                   </p>
-                  {(adminSnap?.startup || []).slice(0, 15).map((entry) => (
+
+                  <strong>Running Elevated Processes ({adminSnap?.elevated.length ?? 0})</strong>
+                  {(adminSnap?.elevated || []).length === 0 ? (
+                    <p className="vg-muted-sm ui-selectable-text">No elevated non-kernel processes visible at current token level.</p>
+                  ) : (
+                    (adminSnap?.elevated || []).slice(0, 15).map((proc) => (
+                      <div key={proc.pid} className="vg-row-divider vg-flex-between">
+                        <div>
+                          <strong>{proc.name}</strong> <span className="vg-mono vg-muted-xs">PID {proc.pid}</span>
+                          {proc.exe_path && <div className="vg-mono vg-muted-xs ui-selectable-text">{proc.exe_path}</div>}
+                        </div>
+                        <div className="vg-toolbar">
+                          <button
+                            type="button"
+                            data-testid="admin.freeze_btn"
+                            disabled={proc.is_critical}
+                            title={
+                              proc.is_critical
+                                ? "Protected critical OS process cannot be frozen"
+                                : UI_STRINGS.tooltips.adminFreeze
+                            }
+                            onClick={(): void => {
+                              void confirmProcessAction("freeze", [proc.pid], proc.name);
+                            }}
+                          >
+                            Freeze
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="admin.stop_btn"
+                            className="ui-btn-danger"
+                            disabled={proc.is_critical}
+                            title={
+                              proc.is_critical
+                                ? "Protected critical OS process cannot be stopped"
+                                : UI_STRINGS.tooltips.adminStop
+                            }
+                            onClick={(): void => {
+                              void confirmProcessAction("stop", [proc.pid], proc.name);
+                            }}
+                          >
+                            Stop
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+
+                  <strong className="vg-mt-sm">Automatic Startup Entries ({adminSnap?.startup.length ?? 0})</strong>
+                  {(adminSnap?.startup || []).slice(0, 20).map((entry) => (
                     <div key={`${entry.source}-${entry.name}`} className="vg-row-divider">
                       <strong>{entry.name}</strong> ({entry.source})
                       <div className="vg-mono vg-muted-xs ui-selectable-text">{entry.command}</div>
@@ -979,7 +1648,8 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               )}
 
               {activeTab === "sandbox" && (
-                <div className="vg-stack-sm vg-mt-sm">
+                <div className="vg-stack-sm">
+                  <div className="vg-guide-banner ui-selectable-text">{UI_STRINGS.pageGuides.sandbox}</div>
                   <div className="vg-muted-sm ui-selectable-text">
                     Isolation strength: <strong>{sandboxInfo?.strength || "checking"}</strong>. VibeGuard wraps selected applications via dedicated launchers and Job Objects and never silently launches them unsandboxed.
                   </div>
@@ -997,6 +1667,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                       <button
                         type="button"
                         data-testid="sandbox.browse_btn"
+                        title={UI_STRINGS.tooltips.sandboxBrowse}
                         onClick={(): void => {
                           void handleBrowseSandboxExe();
                         }}
@@ -1008,7 +1679,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                         data-testid="sandbox.launch_btn"
                         className="ui-btn-primary"
                         disabled={!sandboxExe.trim()}
-                        title={UI_STRINGS.tooltips.launchSandbox}
+                        title={UI_STRINGS.tooltips.sandboxLaunch}
                       >
                         {UI_STRINGS.desktop.sandboxLaunchBtn}
                       </button>
@@ -1133,6 +1804,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                         data-testid="sandbox.save_rule_btn"
                         className="ui-btn-primary"
                         disabled={!sandboxExe.trim()}
+                        title={UI_STRINGS.tooltips.sandboxSaveRule}
                         onClick={(): void => {
                           void handleSaveAlwaysSandboxRule();
                         }}
@@ -1163,6 +1835,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                               type="button"
                               data-testid="sandbox.rule_launch"
                               className="ui-btn-primary"
+                              title={UI_STRINGS.tooltips.sandboxRunRule}
                               onClick={(): void => {
                                 void bridge
                                   .launchSandboxApp(rule.id)
@@ -1178,6 +1851,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                               type="button"
                               data-testid="sandbox.rule_remove"
                               className="ui-btn-danger"
+                              title={UI_STRINGS.tooltips.sandboxRemoveRule}
                               onClick={(): void => {
                                 void bridge
                                   .removeSandboxApp(rule.id)
@@ -1202,20 +1876,135 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               )}
 
               {activeTab === "extras" && (
-                <div className="vg-stack-sm vg-mt-sm">
+                <div className="vg-stack-sm">
+                  <div className="vg-guide-banner ui-selectable-text">{UI_STRINGS.pageGuides.extras}</div>
                   <p className="vg-muted-sm ui-selectable-text">
                     Watched Downloads folder: {extrasSnap?.downloads_dir || "Unavailable"} ({extrasSnap?.downloads_file_count ?? 0} files) | Quarantined items: {extrasSnap?.quarantine.length ?? 0}
                   </p>
-                  <button
-                    type="button"
-                    data-testid="extras.undo_all"
-                    title={UI_STRINGS.tooltips.undoAll}
-                    onClick={(): void => {
-                      void bridge.undoAll().then((cleared) => setStatusNote(`Cleared ${cleared} active rule(s).`));
-                    }}
-                  >
-                    {UI_STRINGS.desktop.undoAllBtn}
-                  </button>
+                  <div className="vg-toolbar">
+                    {extrasSnap?.downloads_dir && (
+                      <button
+                        type="button"
+                        data-testid="extras.scan_downloads"
+                        className="ui-btn-primary"
+                        title={UI_STRINGS.tooltips.extrasScanDownloads}
+                        onClick={(): void => {
+                          const dl = extrasSnap.downloads_dir;
+                          if (dl) {
+                            setActiveTab("check");
+                            setCheckMode("single");
+                            setManualPath(dl);
+                            void handleScanPath(dl);
+                          }
+                        }}
+                      >
+                        Scan Downloads folder
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="extras.refresh"
+                      title={UI_STRINGS.tooltips.extrasRefresh}
+                      onClick={(): void => {
+                        void bridge
+                          .getExtrasSnapshot()
+                          .then(setExtrasSnap)
+                          .catch((err: unknown) =>
+                            setErrorText(err instanceof Error ? err.message : String(err)),
+                          );
+                      }}
+                    >
+                      Refresh vault
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="extras.undo_all"
+                      title={UI_STRINGS.tooltips.netUndoAll}
+                      onClick={(): void => {
+                        void bridge.undoAll().then((cleared) => setStatusNote(`Cleared ${cleared} active rule(s).`));
+                      }}
+                    >
+                      {UI_STRINGS.desktop.undoAllBtn}
+                    </button>
+                  </div>
+
+                  <div className="vg-row-divider vg-toolbar">
+                    <input
+                      id="extras.quarantine_input"
+                      data-testid="extras.quarantine_input"
+                      aria-label="File path to quarantine"
+                      placeholder="Enter or browse file path to move into non-executable vault"
+                      value={quarantineInputPath}
+                      onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
+                        setQuarantineInputPath(ev.target.value)
+                      }
+                      className="vg-input-grow"
+                    />
+                    <button
+                      type="button"
+                      data-testid="extras.quarantine_browse"
+                      title={UI_STRINGS.tooltips.browsePath}
+                      onClick={(): void => {
+                        void bridge.pickScanTarget().then((picked) => {
+                          if (picked) {
+                            setQuarantineInputPath(picked);
+                          }
+                        });
+                      }}
+                    >
+                      Browse...
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="extras.quarantine_btn"
+                      className="ui-btn-danger"
+                      disabled={!quarantineInputPath.trim()}
+                      title={UI_STRINGS.tooltips.extrasQuarantineBtn}
+                      onClick={(): void => {
+                        void bridge
+                          .quarantineFile(quarantineInputPath.trim(), "Manual quarantine")
+                          .then(async (rec) => {
+                            setStatusNote(`Quarantined ${rec.original_path} to vault.`);
+                            setQuarantineInputPath("");
+                            setExtrasSnap(await bridge.getExtrasSnapshot());
+                          })
+                          .catch((err: unknown) =>
+                            setErrorText(err instanceof Error ? err.message : String(err)),
+                          );
+                      }}
+                    >
+                      Quarantine file
+                    </button>
+                  </div>
+
+                  {(extrasSnap?.quarantine || []).map((q) => (
+                    <div key={q.id} className="vg-row-divider vg-flex-between">
+                      <div>
+                        <strong className="ui-selectable-text">{q.original_path}</strong>
+                        <div className="vg-mono vg-muted-xs ui-selectable-text">
+                          SHA-256: {q.sha256} | Reason: {q.reason}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="extras.restore_btn"
+                        title={UI_STRINGS.tooltips.extrasRestoreBtn}
+                        onClick={(): void => {
+                          void bridge
+                            .restoreQuarantine(q.id)
+                            .then(async (dest) => {
+                              setStatusNote(`Restored quarantined file to ${dest}.`);
+                              setExtrasSnap(await bridge.getExtrasSnapshot());
+                            })
+                            .catch((err: unknown) =>
+                              setErrorText(err instanceof Error ? err.message : String(err)),
+                            );
+                        }}
+                      >
+                        Restore
+                      </button>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -1227,6 +2016,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         open={pendingConfirm !== null}
         title={UI_STRINGS.desktop.confirmTitle}
         closeLabel={UI_STRINGS.closeLabel}
+        closeTooltip={UI_STRINGS.tooltips.closeDialog}
         onClose={(): void => setPendingConfirm(null)}
       >
         <div className="vg-stack-sm">
@@ -1235,6 +2025,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
             type="button"
             data-testid="confirm.proceed"
             className="ui-btn-danger"
+            title={UI_STRINGS.tooltips.confirmProceed}
             onClick={(): void => {
               const target = pendingConfirm;
               setPendingConfirm(null);
@@ -1248,55 +2039,73 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         </div>
       </MaskRevealDialog>
 
-      <MaskRevealDialog
-        open={downloadsModalOpen}
-        title={UI_STRINGS.downloadsHeading}
-        closeLabel={UI_STRINGS.closeLabel}
-        onClose={(): void => setDownloadsModalOpen(false)}
-      >
-        <div className="vg-stack-sm">
-          <a
-            data-testid="downloads.windows"
-            href={NATIVE_DOWNLOAD_LINKS[0].href}
-            target="_blank"
-            rel="noreferrer"
-            className="ui-btn vg-btn-link"
-          >
-            <span>{NATIVE_DOWNLOAD_LINKS[0].platform}</span>
-            <span>{NATIVE_DOWNLOAD_LINKS[0].label}</span>
-          </a>
-          <a
-            data-testid="downloads.macos"
-            href={NATIVE_DOWNLOAD_LINKS[1].href}
-            target="_blank"
-            rel="noreferrer"
-            className="ui-btn vg-btn-link"
-          >
-            <span>{NATIVE_DOWNLOAD_LINKS[1].platform}</span>
-            <span>{NATIVE_DOWNLOAD_LINKS[1].label}</span>
-          </a>
-          <a
-            data-testid="downloads.linux"
-            href={NATIVE_DOWNLOAD_LINKS[2].href}
-            target="_blank"
-            rel="noreferrer"
-            className="ui-btn vg-btn-link"
-          >
-            <span>{NATIVE_DOWNLOAD_LINKS[2].platform}</span>
-            <span>{NATIVE_DOWNLOAD_LINKS[2].label}</span>
-          </a>
-          <a
-            data-testid="downloads.android"
-            href={NATIVE_DOWNLOAD_LINKS[3].href}
-            target="_blank"
-            rel="noreferrer"
-            className="ui-btn vg-btn-link"
-          >
-            <span>{NATIVE_DOWNLOAD_LINKS[3].platform}</span>
-            <span>{NATIVE_DOWNLOAD_LINKS[3].label}</span>
-          </a>
-        </div>
-      </MaskRevealDialog>
+      {bridge.mode === "browser" && (
+        <MaskRevealDialog
+          open={downloadsModalOpen}
+          title={UI_STRINGS.downloadsHeading}
+          closeLabel={UI_STRINGS.closeLabel}
+          closeTooltip={UI_STRINGS.tooltips.closeDialog}
+          onClose={(): void => setDownloadsModalOpen(false)}
+        >
+          <div className="vg-stack-sm">
+            <a
+              data-testid="downloads.browser"
+              href={NATIVE_DOWNLOAD_LINKS[0].href}
+              target="_blank"
+              rel="noreferrer"
+              title={UI_STRINGS.tooltips.downloadPlatform}
+              className="ui-btn vg-btn-link"
+            >
+              <span>{NATIVE_DOWNLOAD_LINKS[0].platform}</span>
+              <span>{NATIVE_DOWNLOAD_LINKS[0].label}</span>
+            </a>
+            <a
+              data-testid="downloads.windows"
+              href={NATIVE_DOWNLOAD_LINKS[1].href}
+              target="_blank"
+              rel="noreferrer"
+              title={UI_STRINGS.tooltips.downloadPlatform}
+              className="ui-btn vg-btn-link"
+            >
+              <span>{NATIVE_DOWNLOAD_LINKS[1].platform}</span>
+              <span>{NATIVE_DOWNLOAD_LINKS[1].label}</span>
+            </a>
+            <a
+              data-testid="downloads.macos"
+              href={NATIVE_DOWNLOAD_LINKS[2].href}
+              target="_blank"
+              rel="noreferrer"
+              title={UI_STRINGS.tooltips.downloadPlatform}
+              className="ui-btn vg-btn-link"
+            >
+              <span>{NATIVE_DOWNLOAD_LINKS[2].platform}</span>
+              <span>{NATIVE_DOWNLOAD_LINKS[2].label}</span>
+            </a>
+            <a
+              data-testid="downloads.linux"
+              href={NATIVE_DOWNLOAD_LINKS[3].href}
+              target="_blank"
+              rel="noreferrer"
+              title={UI_STRINGS.tooltips.downloadPlatform}
+              className="ui-btn vg-btn-link"
+            >
+              <span>{NATIVE_DOWNLOAD_LINKS[3].platform}</span>
+              <span>{NATIVE_DOWNLOAD_LINKS[3].label}</span>
+            </a>
+            <a
+              data-testid="downloads.android"
+              href={NATIVE_DOWNLOAD_LINKS[4].href}
+              target="_blank"
+              rel="noreferrer"
+              title={UI_STRINGS.tooltips.downloadPlatform}
+              className="ui-btn vg-btn-link"
+            >
+              <span>{NATIVE_DOWNLOAD_LINKS[4].platform}</span>
+              <span>{NATIVE_DOWNLOAD_LINKS[4].label}</span>
+            </a>
+          </div>
+        </MaskRevealDialog>
+      )}
     </div>
   );
 }

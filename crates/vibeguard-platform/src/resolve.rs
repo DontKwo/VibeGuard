@@ -1,0 +1,465 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+#[cfg(target_os = "windows")]
+use std::process::Command;
+
+use serde::Serialize;
+use vibeguard_core::Scanner;
+use vibeguard_core::shortcut::parse_shortcut_metadata;
+use vibeguard_core::types::{Finding, ScanReport, Severity, Verdict, VirtualEntry};
+
+use crate::read_download_origin;
+
+/// Result of resolving shortcuts (`.lnk`, `.desktop`, `.url`, `.app`) and filesystem symlinks.
+#[derive(Debug, Clone, Serialize)]
+pub struct ResolvedTarget {
+    pub original_path: PathBuf,
+    pub resolved_path: PathBuf,
+    pub is_directory: bool,
+    pub resolution_steps: Vec<String>,
+    pub was_redirected: bool,
+    pub shortcut_target_raw: Option<String>,
+    pub shortcut_args: Option<String>,
+    pub shortcut_bytes: Vec<(String, Vec<u8>)>,
+}
+
+/// Expands Windows `%VAR%` and Unix `$VAR` environment references in shortcut targets.
+pub fn expand_path_env(raw: &str) -> String {
+    let mut out = raw.trim().trim_matches('"').to_string();
+    let mut start_search = 0usize;
+    while let Some(open_rel) = out[start_search..].find('%') {
+        let open_idx = start_search + open_rel;
+        if let Some(close_rel) = out[open_idx + 1..].find('%') {
+            let close_idx = open_idx + 1 + close_rel;
+            let key = &out[open_idx + 1..close_idx];
+            if !key.is_empty()
+                && let Some(val) = std::env::var_os(key)
+            {
+                let val_str = val.to_string_lossy();
+                out.replace_range(open_idx..=close_idx, &val_str);
+                start_search = open_idx + val_str.len();
+                continue;
+            }
+            start_search = close_idx + 1;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Resolves symlinks, junctions, `.lnk` shortcuts, `.desktop` files, and macOS `.app` bundles.
+pub fn resolve_scan_target(raw_path: &Path) -> Result<ResolvedTarget, String> {
+    let trimmed_str = raw_path.to_string_lossy();
+    let cleaned = trimmed_str.trim().trim_matches('"');
+    if cleaned.is_empty() {
+        return Err("Enter a file or folder path first.".to_string());
+    }
+
+    let original = PathBuf::from(cleaned);
+    let mut current = original.clone();
+    let mut steps = Vec::new();
+    let mut shortcut_bytes = Vec::new();
+    let mut shortcut_target_raw = None;
+    let mut shortcut_args = None;
+    let mut visited = HashSet::new();
+
+    for _hop in 0..16 {
+        let meta = std::fs::symlink_metadata(&current)
+            .map_err(|err| format!("Cannot inspect '{}': {err}", current.display()))?;
+
+        if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&current)
+                .map_err(|err| format!("Failed reading symlink '{}': {err}", current.display()))?;
+            let next = if target.is_absolute() {
+                target
+            } else {
+                current
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(target)
+            };
+            steps.push(format!("Symlink {} -> {}", current.display(), next.display()));
+            let canonical_key = next.to_string_lossy().to_ascii_lowercase();
+            if !visited.insert(canonical_key) {
+                return Err(format!("Symlink loop detected at '{}'.", current.display()));
+            }
+            current = next;
+            continue;
+        }
+
+        if meta.is_dir() {
+            if let Some(app_bin) = resolve_macos_app_bundle(&current) {
+                steps.push(format!("macOS bundle {} -> {}", current.display(), app_bin.display()));
+                let key = app_bin.to_string_lossy().to_ascii_lowercase();
+                if visited.insert(key) {
+                    current = app_bin;
+                    continue;
+                }
+            }
+            let canonical = std::fs::canonicalize(&current).unwrap_or_else(|_| current.clone());
+            if canonical != current {
+                steps.push(format!("Canonical dir {} -> {}", current.display(), canonical.display()));
+                current = canonical;
+            }
+            return Ok(ResolvedTarget {
+                was_redirected: !steps.is_empty(),
+                original_path: original,
+                resolved_path: current,
+                is_directory: true,
+                resolution_steps: steps,
+                shortcut_target_raw,
+                shortcut_args,
+                shortcut_bytes,
+            });
+        }
+
+        if let Some(ext) = current.extension().and_then(|e| e.to_str()) {
+            let lower_ext = ext.to_ascii_lowercase();
+            if matches!(lower_ext.as_str(), "lnk" | "desktop" | "url")
+                && let Ok(raw_bytes) = std::fs::read(&current)
+            {
+                let name = current
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "shortcut".to_string());
+                if let Some(parsed) = parse_shortcut_metadata(&name, &raw_bytes) {
+                    let mut target_opt = parsed.target_path.clone();
+                    #[cfg(target_os = "windows")]
+                    if lower_ext == "lnk" && target_opt.is_none() {
+                        target_opt = resolve_lnk_via_wsh(&current);
+                    }
+                    if let Some(raw_target) = target_opt {
+                        shortcut_target_raw = Some(raw_target.clone());
+                        shortcut_args = parsed.arguments.clone();
+                        shortcut_bytes.push((name.clone(), raw_bytes));
+
+                        if let Some(candidate) = resolve_shortcut_target_path(&current, &raw_target)
+                        {
+                            steps.push(format!(
+                                "Shortcut {} -> {}",
+                                current.display(),
+                                candidate.display()
+                            ));
+                            let key = candidate.to_string_lossy().to_ascii_lowercase();
+                            if visited.insert(key) {
+                                current = candidate;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let canonical = std::fs::canonicalize(&current).unwrap_or_else(|_| current.clone());
+        let final_path = strip_windows_verbatim_prefix(canonical);
+        if final_path != current && !steps.iter().any(|s| s.ends_with(&final_path.display().to_string())) {
+            steps.push(format!("Canonical path {} -> {}", current.display(), final_path.display()));
+        }
+        return Ok(ResolvedTarget {
+            was_redirected: !steps.is_empty(),
+            original_path: original,
+            resolved_path: final_path,
+            is_directory: false,
+            resolution_steps: steps,
+            shortcut_target_raw,
+            shortcut_args,
+            shortcut_bytes,
+        });
+    }
+
+    Err(format!(
+        "Exceeded maximum shortcut/symlink resolution depth for '{}'.",
+        original.display()
+    ))
+}
+
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let text = path.to_string_lossy();
+        if let Some(stripped) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{stripped}"));
+        }
+        if let Some(stripped) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+fn resolve_macos_app_bundle(dir: &Path) -> Option<PathBuf> {
+    if dir.extension().and_then(|e| e.to_str()) != Some("app") {
+        return None;
+    }
+    let macos_dir = dir.join("Contents").join("MacOS");
+    if !macos_dir.is_dir() {
+        return None;
+    }
+    let info_plist = dir.join("Contents").join("Info.plist");
+    if let Ok(plist_text) = std::fs::read_to_string(&info_plist)
+        && let Some(key_idx) = plist_text.find("<key>CFBundleExecutable</key>")
+        && let Some(open_rel) = plist_text[key_idx..].find("<string>")
+        && let Some(close_rel) = plist_text[key_idx + open_rel + 8..].find("</string>")
+    {
+        let exe_name = plist_text[key_idx + open_rel + 8..key_idx + open_rel + 8 + close_rel].trim();
+        let candidate = macos_dir.join(exe_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    std::fs::read_dir(macos_dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.is_file())
+}
+
+fn resolve_shortcut_target_path(shortcut_file: &Path, raw_target: &str) -> Option<PathBuf> {
+    let expanded = expand_path_env(raw_target);
+    let lower = expanded.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return None;
+    }
+    if let Some(file_uri) = lower.strip_prefix("file:///") {
+        let candidate = PathBuf::from(file_uri);
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+
+    let direct = PathBuf::from(&expanded);
+    if direct.exists() {
+        return Some(direct);
+    }
+    if !direct.is_absolute()
+        && let Some(parent) = shortcut_file.parent()
+    {
+        let relative = parent.join(&expanded);
+        if relative.exists() {
+            return Some(relative);
+        }
+    }
+    resolve_on_path(&expanded)
+}
+
+fn resolve_on_path(bin_name: &str) -> Option<PathBuf> {
+    let trimmed = bin_name.trim().trim_matches('"');
+    if trimmed.contains('/') || trimmed.contains('\\') {
+        return None;
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(trimmed);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        #[cfg(target_os = "windows")]
+        if Path::new(trimmed).extension().is_none() {
+            for ext in ["exe", "cmd", "bat"] {
+                let with_ext = dir.join(format!("{trimmed}.{ext}"));
+                if with_ext.is_file() {
+                    return Some(with_ext);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_lnk_via_wsh(lnk_path: &Path) -> Option<String> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let escaped = lnk_path.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{escaped}'); if($s.TargetPath){{$s.TargetPath}}"
+    );
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let output_text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if output_text.is_empty() { None } else { Some(output_text) }
+}
+
+/// Resolves `raw_path` across symlinks and shortcuts, returning a clean executable path for OS rules.
+pub fn resolve_target_executable_string(raw_path: &str) -> String {
+    let path = Path::new(raw_path.trim().trim_matches('"'));
+    match resolve_scan_target(path) {
+        Ok(res) => res.resolved_path.to_string_lossy().into_owned(),
+        Err(_) => raw_path.trim().trim_matches('"').to_string(),
+    }
+}
+
+/// Scans a local path (file, symlink, shortcut `.lnk`/`.desktop`, `.app`, or directory tree).
+pub fn scan_disk_target(scanner: &Scanner, raw_path: &Path) -> Result<ScanReport, String> {
+    let resolved = resolve_scan_target(raw_path)?;
+
+    let mut extra_shortcut_findings: Vec<Finding> = Vec::new();
+    for (sc_name, sc_bytes) in &resolved.shortcut_bytes {
+        let sc_report = scanner.scan_bytes(sc_name, sc_bytes, None, &[]);
+        for finding in sc_report.findings {
+            if finding.severity != Severity::Info {
+                extra_shortcut_findings.push(finding);
+            }
+        }
+    }
+
+    let mut report = if resolved.is_directory {
+        let mut entries = Vec::new();
+        let mut visited_dirs = HashSet::new();
+        collect_directory_tree(
+            &resolved.resolved_path,
+            &resolved.resolved_path,
+            &mut visited_dirs,
+            &mut entries,
+        );
+        let name = resolved
+            .resolved_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| resolved.resolved_path.to_string_lossy().into_owned());
+        scanner.scan_virtual_tree(&name, &entries, read_download_origin(&resolved.original_path))
+    } else {
+        let bytes = std::fs::read(&resolved.resolved_path).map_err(|err| {
+            format!("Failed reading '{}': {err}", resolved.resolved_path.display())
+        })?;
+        let origin = read_download_origin(&resolved.resolved_path)
+            .or_else(|| read_download_origin(&resolved.original_path));
+        let name = resolved
+            .resolved_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| resolved.resolved_path.to_string_lossy().into_owned());
+        scanner.scan_bytes(&name, &bytes, origin, &[])
+    };
+
+    if !extra_shortcut_findings.is_empty() {
+        for finding in &extra_shortcut_findings {
+            report
+                .reasons
+                .insert(0, format!("{}: {}", finding.title, finding.detail));
+            if matches!(finding.severity, Severity::High | Severity::Medium)
+                && report.verdict == Verdict::NoThreatsFound
+            {
+                report.verdict = Verdict::Suspicious;
+            }
+            if finding.severity == Severity::Malicious {
+                report.verdict = Verdict::KnownMalicious;
+            }
+        }
+        report.findings.extend(extra_shortcut_findings);
+    }
+
+    if resolved.was_redirected {
+        let chain_summary = resolved.resolution_steps.join(" | ");
+        let resolved_str = resolved.resolved_path.to_string_lossy().into_owned();
+        report.reasons.insert(
+            0,
+            format!(
+                "Resolved link target: {} -> {}",
+                resolved.original_path.display(),
+                resolved_str
+            ),
+        );
+        report.findings.push(Finding {
+            id: "RESOLVED_LINK_TARGET".to_string(),
+            severity: Severity::Info,
+            category: "resolution".to_string(),
+            title: "Followed shortcut or symlink to real target".to_string(),
+            detail: chain_summary.clone(),
+            path: resolved_str.clone(),
+        });
+        report.origin_hint = Some(match report.origin_hint.take() {
+            Some(existing) => format!("{chain_summary} | Origin: {existing}"),
+            None => chain_summary,
+        });
+    } else if report.origin_hint.is_none() {
+        report.origin_hint = Some(resolved.resolved_path.to_string_lossy().into_owned());
+    }
+
+    Ok(report)
+}
+
+fn collect_directory_tree(
+    root: &Path,
+    dir: &Path,
+    visited_dirs: &mut HashSet<PathBuf>,
+    out: &mut Vec<VirtualEntry>,
+) {
+    if out.len() >= 1024 {
+        return;
+    }
+    let canonical_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if !visited_dirs.insert(canonical_dir) {
+        return;
+    }
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read_dir.flatten() {
+        if out.len() >= 1024 {
+            break;
+        }
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        if matches!(
+            name.as_ref(),
+            ".git"
+                | ".toolchain"
+                | ".gradle"
+                | "__pycache__"
+                | "target"
+                | "node_modules"
+                | "dist"
+                | "build"
+                | ".venv"
+        ) {
+            continue;
+        }
+        if path.is_dir() {
+            if let Some(app_bin) = resolve_macos_app_bundle(&path) {
+                if let Ok(meta) = std::fs::metadata(&app_bin)
+                    && meta.len() <= 512 * 1024
+                    && let Ok(data) = std::fs::read(&app_bin)
+                {
+                    let rel = app_bin
+                        .strip_prefix(root)
+                        .unwrap_or(&app_bin)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    out.push(VirtualEntry { path: rel, data });
+                }
+            } else {
+                collect_directory_tree(root, &path, visited_dirs, out);
+            }
+        } else if path.is_file() || std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            let target_file = match resolve_scan_target(&path) {
+                Ok(res) if !res.is_directory => res.resolved_path,
+                Ok(_) => {
+                    collect_directory_tree(root, &path, visited_dirs, out);
+                    continue;
+                }
+                _ => path.clone(),
+            };
+            if let Ok(meta) = std::fs::metadata(&target_file)
+                && meta.len() <= 512 * 1024
+                && let Ok(data) = std::fs::read(&target_file)
+            {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push(VirtualEntry { path: rel, data });
+            }
+        }
+    }
+}

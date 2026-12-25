@@ -47,6 +47,7 @@ pub enum ContentKind {
     MacroDocument,
     BrowserExtension,
     DiskImage,
+    Shortcut,
     Archive,
     SourceRepo,
     PlainText,

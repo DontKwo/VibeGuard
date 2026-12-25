@@ -2,6 +2,8 @@
 
 use std::process::ExitCode;
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde::Serialize;
 use vibeguard_core::Scanner;
 use vibeguard_core::types::{EngineProfile, ScanLimits, ScanReport, Verdict, VirtualEntry};
@@ -11,11 +13,12 @@ use vibeguard_platform::process_ctrl::{
     GroupActionPreview, ProcessTreeNode, build_process_tree, mutate_process_group,
     preview_group_action,
 };
+use vibeguard_platform::resolve::{resolve_target_executable_string, scan_disk_target};
 use vibeguard_platform::sandbox::{
     InstalledAppCandidate, IsolationStrength, SandboxPolicy, create_sandbox_wrapper_and_shortcut,
     current_isolation_strength, discover_installed_apps, launch_app_rule_detached, launch_sandboxed,
-    pick_executable_file, remove_sandbox_rule_artifacts, set_windows_ifeo_debugger,
-    try_dispatch_sandbox_cli,
+    pick_executable_file, pick_scan_target_file, remove_sandbox_rule_artifacts,
+    set_windows_ifeo_debugger, try_dispatch_sandbox_cli,
 };
 use vibeguard_platform::virustotal::{VirusTotalReview, lookup_virustotal_hash};
 use vibeguard_platform::watchers::{capture_directory_snapshot, default_downloads_dir};
@@ -25,7 +28,7 @@ use vibeguard_platform::{
 };
 use vibeguard_policy::{
     NetworkMedium, PolicyStore, QuarantineRecord, SandboxAppRule, TimedRuleRecord,
-    default_state_dir,
+    decode_quarantine_blob, default_state_dir, encode_quarantine_blob, hash_file_sha256,
 };
 
 #[derive(Serialize)]
@@ -68,6 +71,16 @@ fn scan_bytes_ipc(name: String, bytes: Vec<u8>, path_hint: Option<String>) -> Re
         .as_deref()
         .and_then(|raw| read_download_origin(std::path::Path::new(raw)));
     Ok(scanner.scan_bytes(&name, &bytes, origin, &[]))
+}
+
+#[tauri::command]
+async fn scan_path_ipc(path: String) -> Result<ScanReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default())?;
+        scan_disk_target(&scanner, std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|err| format!("Scan task aborted: {err}"))?
 }
 
 #[tauri::command]
@@ -139,21 +152,54 @@ fn apply_network_block_ipc(
     rule_id: String,
     app_path: String,
     medium: NetworkMedium,
+    duration_secs: Option<u64>,
 ) -> Result<String, String> {
-    let msg = apply_network_block(&rule_id, &app_path, medium)?;
+    let resolved_path = resolve_target_executable_string(&app_path);
+    let msg = apply_network_block(&rule_id, &resolved_path, medium)?;
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let expires_at_unix = duration_secs.map(|secs| now_unix.saturating_add(secs as i64));
     let db_path = default_state_dir().join("vibeguard.db");
     let store = PolicyStore::open(&db_path)?;
     store.upsert_rule(&TimedRuleRecord {
-        id: rule_id,
+        id: rule_id.clone(),
         kind: "network".to_string(),
-        target: app_path,
+        target: resolved_path,
         action: "block".to_string(),
         medium,
-        expires_at_unix: None,
+        expires_at_unix,
         active: true,
         note: msg.clone(),
     })?;
+    if let Some(secs) = duration_secs {
+        let rule_clone = rule_id;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            let _ = clear_network_block(&rule_clone);
+            if let Ok(bg_store) = PolicyStore::open(&default_state_dir().join("vibeguard.db"))
+                && let Ok(rules) = bg_store.list_rules_by_kind("network")
+                && let Some(mut item) = rules.into_iter().find(|r| r.id == rule_clone)
+            {
+                item.active = false;
+                let _ = bg_store.upsert_rule(&item);
+            }
+        });
+    }
     Ok(msg)
+}
+
+#[tauri::command]
+fn list_network_rules_ipc() -> Result<Vec<TimedRuleRecord>, String> {
+    let db_path = default_state_dir().join("vibeguard.db");
+    let store = PolicyStore::open(&db_path)?;
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let _ = store.reconcile_rules(now_unix);
+    store.list_rules_by_kind("network")
 }
 
 #[tauri::command]
@@ -214,8 +260,15 @@ fn pick_executable_ipc() -> Option<String> {
 }
 
 #[tauri::command]
-fn list_installed_apps_ipc() -> Vec<InstalledAppCandidate> {
-    discover_installed_apps()
+fn pick_scan_target_ipc() -> Option<String> {
+    pick_scan_target_file()
+}
+
+#[tauri::command]
+async fn list_installed_apps_ipc() -> Vec<InstalledAppCandidate> {
+    tauri::async_runtime::spawn_blocking(discover_installed_apps)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -363,6 +416,63 @@ fn get_extras_snapshot_ipc() -> Result<ExtrasSnapshot, String> {
 }
 
 #[tauri::command]
+fn quarantine_file_ipc(path: String, reason: String) -> Result<QuarantineRecord, String> {
+    let target = vibeguard_platform::resolve::resolve_scan_target(std::path::Path::new(&path))?;
+    if target.is_directory {
+        return Err("Quarantine operates on individual files, not folders.".to_string());
+    }
+    let raw = std::fs::read(&target.resolved_path).map_err(|err| err.to_string())?;
+    let sha256 = hash_file_sha256(&target.resolved_path)?;
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let id = format!("q-{now_unix}-{}", &sha256[..8.min(sha256.len())]);
+    let vault_dir = default_state_dir().join("quarantine");
+    std::fs::create_dir_all(&vault_dir).map_err(|err| err.to_string())?;
+    let vault_path = vault_dir.join(format!("{id}.vgvault"));
+    std::fs::write(&vault_path, encode_quarantine_blob(&raw)).map_err(|err| err.to_string())?;
+    std::fs::remove_file(&target.resolved_path).map_err(|err| {
+        let _ = std::fs::remove_file(&vault_path);
+        err.to_string()
+    })?;
+
+    let rec = QuarantineRecord {
+        id,
+        original_path: target.resolved_path.to_string_lossy().into_owned(),
+        vault_path: vault_path.to_string_lossy().into_owned(),
+        sha256,
+        quarantined_at_unix: now_unix,
+        reason,
+    };
+    let db_path = default_state_dir().join("vibeguard.db");
+    let store = PolicyStore::open(&db_path)?;
+    store.record_quarantine(&rec)?;
+    Ok(rec)
+}
+
+#[tauri::command]
+fn restore_quarantine_ipc(id: String) -> Result<String, String> {
+    let db_path = default_state_dir().join("vibeguard.db");
+    let store = PolicyStore::open(&db_path)?;
+    let rec = store
+        .list_quarantine()?
+        .into_iter()
+        .find(|q| q.id == id)
+        .ok_or_else(|| "Quarantine item not found.".to_string())?;
+    let encoded = std::fs::read(&rec.vault_path).map_err(|err| err.to_string())?;
+    let decoded = decode_quarantine_blob(&encoded)?;
+    let dest = std::path::Path::new(&rec.original_path);
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(dest, &decoded).map_err(|err| err.to_string())?;
+    let _ = std::fs::remove_file(&rec.vault_path);
+    store.remove_quarantine(&id)?;
+    Ok(rec.original_path)
+}
+
+#[tauri::command]
 fn undo_all_ipc() -> Result<usize, String> {
     let db_path = default_state_dir().join("vibeguard.db");
     let store = PolicyStore::open(&db_path)?;
@@ -408,6 +518,7 @@ fn main() -> ExitCode {
     }
     let builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![
         scan_bytes_ipc,
+        scan_path_ipc,
         scan_tree_ipc,
         get_capabilities_ipc,
         list_processes_ipc,
@@ -415,16 +526,20 @@ fn main() -> ExitCode {
         mutate_group_ipc,
         apply_network_block_ipc,
         clear_network_block_ipc,
+        list_network_rules_ipc,
         set_panic_lockdown_ipc,
         get_admin_snapshot_ipc,
         get_sandbox_info_ipc,
         launch_sandboxed_ipc,
         get_extras_snapshot_ipc,
+        quarantine_file_ipc,
+        restore_quarantine_ipc,
         undo_all_ipc,
         check_virustotal_ipc,
         get_vt_api_key_ipc,
         save_vt_api_key_ipc,
         pick_executable_ipc,
+        pick_scan_target_ipc,
         list_installed_apps_ipc,
         list_sandbox_apps_ipc,
         save_sandbox_app_ipc,

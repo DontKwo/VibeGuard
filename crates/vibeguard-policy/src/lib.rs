@@ -416,6 +416,39 @@ impl PolicyStore {
         }
         Ok(out)
     }
+
+    /// Lists all persisted rules matching `kind`.
+    pub fn list_rules_by_kind(&self, kind: &str) -> Result<Vec<TimedRuleRecord>, String> {
+        let conn = self.conn.lock().map_err(|err| err.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, kind, target, action, medium, expires_at_unix, active, note
+                 FROM rules WHERE kind = ?1 ORDER BY active DESC, id DESC",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map(params![kind], |row| {
+                let medium_raw: String = row.get(4)?;
+                let medium: NetworkMedium =
+                    serde_json::from_str(&medium_raw).unwrap_or(NetworkMedium::All);
+                Ok(TimedRuleRecord {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    target: row.get(2)?,
+                    action: row.get(3)?,
+                    medium,
+                    expires_at_unix: row.get(5)?,
+                    active: row.get::<_, i32>(6)? != 0,
+                    note: row.get(7)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|err| err.to_string())?);
+        }
+        Ok(out)
+    }
 }
 
 /// Computes a diff between two filesystem+startup snapshots for before/after installer reporting.

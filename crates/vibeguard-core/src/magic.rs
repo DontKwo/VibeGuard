@@ -2,10 +2,14 @@ use std::io::Cursor;
 
 use zip::ZipArchive;
 
+use crate::shortcut::{is_text_shortcut, is_windows_lnk};
 use crate::types::ContentKind;
 
 /// Detects file or package format from content bytes before trusting filenames.
 pub fn detect_content_kind(name: &str, data: &[u8]) -> ContentKind {
+    if is_windows_lnk(data) || is_text_shortcut(name, data) {
+        return ContentKind::Shortcut;
+    }
     if data.starts_with(b"MZ") && data.len() > 64 {
         return ContentKind::WindowsPe;
     }
