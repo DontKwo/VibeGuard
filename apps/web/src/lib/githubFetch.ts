@@ -27,11 +27,14 @@ export function parseGitHubRepoUrl(rawUrl: string): GitHubRepoRef | null {
   }
   const owner = parts[0];
   const repo = parts[1].replace(/\.git$/i, "");
-  let branch: string | undefined;
-  if (parts.length >= 4 && parts[2] === "tree") {
-    branch = parts[3];
+  if (parts.length === 2) {
+    return { owner, repo, branch: undefined };
   }
-  return { owner, repo, branch };
+  if (parts.length >= 4 && parts[2] === "tree") {
+    return { owner, repo, branch: parts[3] };
+  }
+  // Release asset downloads, blobs, issues, and PR links should scan as URLs, not whole source trees.
+  return null;
 }
 
 export async function fetchPublicGitHubRepo(

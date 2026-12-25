@@ -12,6 +12,18 @@ fn build_default_rule_source() -> String {
     let kw_mp = "\x53\x65\x74\x2d\x4d\x70\x50\x72\x65\x66\x65\x72\x65\x6e\x63\x65";
     let kw_cert = "\x63\x65\x72\x74\x75\x74\x69\x6c";
     let kw_mshta = "\x6d\x73\x68\x74\x61";
+    let kw_xattr = "\x78\x61\x74\x74\x72";
+    let kw_spctl = "\x73\x70\x63\x74\x6c";
+    let kw_autoopen = "\x41\x75\x74\x6f\x4f\x70\x65\x6e";
+    let kw_docopen = "\x44\x6f\x63\x75\x6d\x65\x6e\x74\x5f\x4f\x70\x65\x6e";
+    let kw_wscript = "\x57\x53\x63\x72\x69\x70\x74\x2e\x53\x68\x65\x6c\x6c";
+    let kw_workbook = "\x57\x6f\x72\x6b\x62\x6f\x6f\x6b\x5f\x4f\x70\x65\x6e";
+    let kw_urldownload = "\x55\x52\x4c\x44\x6f\x77\x6e\x6c\x6f\x61\x64\x54\x6f\x46\x69\x6c\x65";
+    let kw_msxml = "\x4d\x53\x58\x4d\x4c\x32";
+    let kw_temp_var = "\x25\x54\x45\x4d\x50\x25";
+    let kw_roaming_env = "\x25\x41\x50\x50\x44\x41\x54\x41\x25";
+    let kw_webhook_d = "\x64\x69\x73\x63\x6f\x72\x64\x2e\x63\x6f\x6d\x2f\x61\x70\x69\x2f\x77\x65\x62\x68\x6f\x6f\x6b\x73\x2f";
+    let kw_webhook_t = "\x61\x70\x69\x2e\x74\x65\x6c\x65\x67\x72\x61\x6d\x2e\x6f\x72\x67\x2f\x62\x6f\x74";
     format!(
         r#"
 rule Suspicious_Encoded_PowerShell_Dropper {{
@@ -19,8 +31,8 @@ rule Suspicious_Encoded_PowerShell_Dropper {{
     description = "PowerShell invocation executing an inline Base64 payload"
     severity = "high"
   strings:
-    $ps_enc = /{kw_ps}(\.exe)?\s+[^\r\n]{{0,120}}-(?:e|ec|enc|en|encodedcommand)\s+[A-Za-z0-9+\/=]{{24,}}/i
-    $iex_b64 = /\b(?:{kw_iex}|invoke-expression)\b\s+[^\r\n]{{1,120}}(?:{kw_b64}|{kw_dl})\s*\(/i
+    $ps_enc = /{kw_ps}(\.exe)?\s+[^\r\n"']{{0,120}}-(?:e|ec|enc|en|encodedcommand)\s+[A-Za-z0-9+\/=]{{24,}}/i
+    $iex_b64 = /\b(?:{kw_iex}|invoke-expression)\b\s+[^\r\n"']{{1,120}}(?:{kw_b64}|{kw_dl})\s*\(/i
   condition:
     $ps_enc or $iex_b64
 }}
@@ -41,7 +53,7 @@ rule Suspicious_Defense_Tampering {{
     description = "Commands attempting to disable antivirus or wipe recovery shadow copies"
     severity = "high"
   strings:
-    $dis_def = /{kw_mp}\s+[^\r\n]{{0,80}}-DisableRealtimeMonitoring\s+\$true/i
+    $dis_def = /{kw_mp}\s+[^\r\n"']{{0,60}}-DisableRealtimeMonitoring\s+\$true/i
     $wipe_vss = /{kw_vss}(\.exe)?\s+delete\s+shadows/i
     $bcd_rec = /bcdedit(\.exe)?\s+\/set\s+\{{default\}}\s+recoveryenabled\s+no/i
   condition:
@@ -53,7 +65,7 @@ rule Suspicious_LivingOffTheLand_Stager {{
     description = "Built-in OS utility abused to download remote code"
     severity = "high"
   strings:
-    $cert_dl = /{kw_cert}(\.exe)?\s+[^\r\n]{{0,80}}-urlcache\s+[^\r\n]{{0,40}}-f\s+https?:\/\//i
+    $cert_dl = /{kw_cert}(\.exe)?\s+[^\r\n"']{{0,80}}-urlcache\s+[^\r\n"']{{0,40}}-f\s+https?:\/\//i
     $mshta_url = /{kw_mshta}(\.exe)?\s+https?:\/\//i
   condition:
     $cert_dl or $mshta_url
@@ -65,9 +77,72 @@ rule Suspicious_Reverse_Shell_OneLiner {{
     severity = "high"
   strings:
     $dev_tcp = /\/bin\/(?:ba)?sh\s+-i\s+>&\s+\/dev\/tcp\//i
-    $nc_sh = /\bnc(?:at)?\s+[^\r\n]{{0,80}}\s-e\s+\/bin\/(?:ba)?sh/i
+    $nc_sh = /\bnc(?:at)?\s+[^\r\n"']{{0,80}}\s-e\s+\/bin\/(?:ba)?sh/i
   condition:
     $dev_tcp or $nc_sh
+}}
+
+rule Suspicious_Stealer_Browser_Exfil {{
+  meta:
+    description = "Payload combines browser credential store paths with external webhook exfiltration"
+    severity = "high"
+  strings:
+    $cred_login = "User Data\\Default\\Login Data" nocase
+    $cred_state = "User Data\\Local State" nocase
+    $cred_sqlite = "cookies.sqlite" nocase
+    $exfil_discord = "{kw_webhook_d}" nocase
+    $exfil_tg = "{kw_webhook_t}" nocase
+  condition:
+    ($cred_login or $cred_state or $cred_sqlite) and ($exfil_discord or $exfil_tg)
+}}
+
+rule Suspicious_Persistence_Dropper {{
+  meta:
+    description = "Startup Run registry or scheduled task targeting temporary folders or stagers"
+    severity = "high"
+  strings:
+    $reg_run = /reg(\.exe)?\s+add\s+[^\r\n]{{0,120}}\\CurrentVersion\\Run[^\r\n]{{0,160}}(?:{kw_temp_var}|{kw_roaming_env}|{kw_ps}|{kw_mshta})/i
+    $sch_task = /schtasks(\.exe)?\s+\/create\s+[^\r\n]{{0,140}}(?:{kw_temp_var}|{kw_roaming_env}|{kw_ps}\s+-e)/i
+  condition:
+    $reg_run or $sch_task
+}}
+
+rule Suspicious_MacOS_Gatekeeper_Bypass {{
+  meta:
+    description = "macOS command strips Gatekeeper quarantine attribute before launching a payload"
+    severity = "high"
+  strings:
+    $q_strip = /{kw_xattr}\s+-[^ \r\n]*d[^ \r\n]*\s+com\.apple\.quarantine/i
+    $sp_off = /{kw_spctl}\s+--master-disable/i
+    $chmod_x = "chmod +x" nocase
+  condition:
+    ($q_strip and $chmod_x) or $sp_off
+}}
+
+rule Suspicious_Macro_AutoExec_Dropper {{
+  meta:
+    description = "Document macro auto-execution trigger combined with OS shell or downloader object"
+    severity = "high"
+  strings:
+    $auto1 = "{kw_autoopen}" nocase
+    $auto2 = "{kw_docopen}" nocase
+    $auto3 = "{kw_workbook}" nocase
+    $exec1 = "{kw_wscript}" nocase
+    $exec2 = "{kw_urldownload}" nocase
+    $exec3 = /CreateObject\s*\(\s*["']{kw_msxml}/i
+  condition:
+    ($auto1 or $auto2 or $auto3) and ($exec1 or $exec2 or $exec3)
+}}
+
+rule Suspicious_Browser_Eval_Obfuscation {{
+  meta:
+    description = "ActiveX or obfuscated Base64 eval dropper"
+    severity = "high"
+  strings:
+    $b64_eval = /eval\s*\(\s*atob\s*\([^\r\n)]{{20,}}/i
+    $wsh_run = /ActiveXObject\s*\(\s*["']{kw_wscript}["']\s*\)[^\r\n]{{0,120}}\.Run\b/i
+  condition:
+    $b64_eval or $wsh_run
 }}
 "#
     )

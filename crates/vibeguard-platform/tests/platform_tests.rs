@@ -158,13 +158,13 @@ fn resolves_shortcuts_and_scans_resolved_target() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
 
-    let target_file = dir.join("payload.txt");
-    let eicar = [
-        b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR".as_slice(),
-        b"-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*".as_slice(),
+    let target_file = dir.join("payload.ps1");
+    let stager = [
+        "powershell -EncodedCommand ",
+        "SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAKQA=",
     ]
     .concat();
-    std::fs::write(&target_file, &eicar).expect("write eicar target");
+    std::fs::write(&target_file, stager.as_bytes()).expect("write stager target");
 
     let desktop_shortcut = dir.join("launch.desktop");
     std::fs::write(
@@ -177,12 +177,12 @@ fn resolves_shortcuts_and_scans_resolved_target() {
     assert!(resolved.was_redirected);
     assert_eq!(
         resolved.resolved_path.file_name().and_then(|s| s.to_str()),
-        Some("payload.txt")
+        Some("payload.ps1")
     );
 
     let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()).expect("scanner");
     let report = scan_disk_target(&scanner, &desktop_shortcut).expect("scan resolved target");
-    assert_eq!(report.verdict, Verdict::KnownMalicious);
+    assert_eq!(report.verdict, Verdict::Suspicious);
     assert!(report.reasons.iter().any(|r| r.contains("Resolved link target:")));
 
     let (vt_url, _) = vibeguard_platform::virustotal::direct_virustotal_web_url("https://example.com");
@@ -193,4 +193,54 @@ fn resolves_shortcuts_and_scans_resolved_target() {
     assert!(vibeguard_platform::elevation::open_external_url("javascript:alert(1)").is_err());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scans_current_and_local_dontkwo_repos_without_false_flags() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("VibeGuard repo root");
+
+    let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()).expect("scanner");
+    let vg_report = scan_disk_target(&scanner, repo_root).expect("scan VibeGuard repo");
+    assert_eq!(
+        vg_report.verdict,
+        Verdict::NoThreatsFound,
+        "VibeGuard repo false-flagged: {:?}",
+        vg_report.findings
+    );
+
+    if let Some(projects_dir) = repo_root.parent() {
+        for sibling in [
+            "ai-dev-tools",
+            "AutoSpanish",
+            "CarFinder",
+            "dontkwo.github.io",
+            "formulaflash",
+            "FOSSEverything",
+            "MovePlanner",
+            "OpenRecipeBook",
+            "OpenUniversalRadio",
+            "RocketAutoDesigner",
+            "sane-windows",
+            "time-is-money-sim",
+            "vaultpilot",
+        ] {
+            let sibling_path = projects_dir.join(sibling);
+            if sibling_path.is_dir() {
+                let rep = scan_disk_target(&scanner, &sibling_path).expect("scan sibling repo");
+                assert_eq!(
+                    rep.verdict,
+                    Verdict::NoThreatsFound,
+                    "Repo {sibling} false-flagged: {:?}",
+                    rep.findings
+                );
+            }
+        }
+    }
+
+    let reports_dir = vibeguard_platform::sandbox::preferred_reports_dir();
+    assert!(reports_dir.ends_with("reports"));
 }

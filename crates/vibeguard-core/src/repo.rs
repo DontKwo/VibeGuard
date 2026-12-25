@@ -48,10 +48,20 @@ fn is_script_or_ci_path(path: &str) -> bool {
         || name == "makefile"
 }
 
-fn is_test_source_path(path: &str) -> bool {
+pub fn is_test_source_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
+    let is_code_ext = [
+        ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".kt", ".kts",
+        ".java", ".cs", ".cpp", ".cc", ".c", ".h", ".hpp",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext));
+    if !is_code_ext {
+        return false;
+    }
     lower.contains("/tests/")
         || lower.contains("\\tests\\")
+        || lower.contains("/test/")
         || lower.contains("_test.")
         || lower.contains("_tests.")
         || lower.contains(".test.")

@@ -30,6 +30,16 @@ describe("VibeGuard browser helpers", () => {
       repo: "VibeGuard",
       branch: "main",
     });
+    // Release downloads and asset URLs must scan as download URLs, never as source repo trees.
+    const releaseUrls = [
+      "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Windows-Setup.exe",
+      "https://github.com/DontKwo/VibeGuard/releases/download/v0.1.6/VibeGuard-Android.apk",
+      "https://github.com/DontKwo/vaultpilot/releases/latest/download/VaultPilot-Windows.zip",
+      "https://github.com/DontKwo/FOSSEverything/releases/latest/download/FOSSEverything-Windows-Installer.exe",
+    ];
+    for (const url of releaseUrls) {
+      expect(parseGitHubRepoUrl(url)).toBeNull();
+    }
     expect(parseGitHubRepoUrl("https://evil.example/DontKwo/gatekeeper")).toBeNull();
   });
 

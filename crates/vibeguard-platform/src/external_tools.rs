@@ -192,10 +192,19 @@ pub fn run_external_file_checks(
     recompute_report_verdict(report);
 }
 
+/// Exact package version query extracted cleanly from repository manifests or lockfiles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoPackageQuery {
+    pub ecosystem: String,
+    pub name: String,
+    pub version: String,
+    pub is_dev: bool,
+}
+
 /// Runs configured online dependency checks (OSV.dev) for repository manifests cleanly.
 pub fn run_external_repo_checks(
     report: &mut ScanReport,
-    packages: &[(String, String, String)],
+    packages: &[RepoPackageQuery],
     config: &ScanToolConfig,
 ) {
     if !config.use_osv_dev {
@@ -207,7 +216,7 @@ pub fn run_external_repo_checks(
             label: "OSV.dev Vulnerability Database".to_string(),
             description: "Checks dependencies for published security vulnerabilities.".to_string(),
             status: "clean".to_string(),
-            summary: "No package lock/manifest entries extracted for vulnerability lookup.".to_string(),
+            summary: "No pinned lockfile/manifest packages required vulnerability lookup.".to_string(),
         });
         return;
     }
@@ -215,15 +224,11 @@ pub fn run_external_repo_checks(
     let queries: Vec<serde_json::Value> = packages
         .iter()
         .take(25)
-        .map(|(ecosystem, name, version)| {
-            if version.is_empty() {
-                serde_json::json!({ "package": { "ecosystem": ecosystem, "name": name } })
-            } else {
-                serde_json::json!({
-                    "version": version,
-                    "package": { "ecosystem": ecosystem, "name": name }
-                })
-            }
+        .map(|pkg| {
+            serde_json::json!({
+                "version": pkg.version,
+                "package": { "ecosystem": pkg.ecosystem, "name": pkg.name }
+            })
         })
         .collect();
 
@@ -243,31 +248,54 @@ pub fn run_external_repo_checks(
         Ok(res) if res.status().as_u16() < 400 => {
             let text = res.into_body().read_to_string().unwrap_or_default();
             let parsed = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
-            let mut vuln_hits = 0usize;
+            let mut runtime_hits = 0usize;
+            let mut dev_hits = 0usize;
             if let Some(results) = parsed["results"].as_array() {
                 for (idx, item) in results.iter().enumerate() {
                     if let Some(vulns) = item["vulns"].as_array()
                         && !vulns.is_empty()
-                        && let Some((_, pkg_name, pkg_ver)) = packages.get(idx)
+                        && let Some(pkg) = packages.get(idx)
                     {
-                        vuln_hits += vulns.len();
                         let sample_ids: Vec<&str> = vulns
                             .iter()
                             .take(3)
                             .filter_map(|v| v["id"].as_str())
                             .collect();
-                        report.findings.push(Finding {
-                            id: format!("OSV_VULN_{}", pkg_name.to_ascii_uppercase()),
-                            severity: Severity::Medium,
-                            category: "dependency_cve".to_string(),
-                            title: format!("Vulnerable dependency `{pkg_name}` ({pkg_ver})"),
-                            detail: format!(
-                                "OSV.dev listed {} known vulnerability ID(s): {}",
-                                vulns.len(),
-                                sample_ids.join(", ")
-                            ),
-                            path: report.target_name.clone(),
-                        });
+                        if pkg.is_dev {
+                            dev_hits += vulns.len();
+                            report.findings.push(Finding {
+                                id: format!("OSV_DEV_VULN_{}", pkg.name.to_ascii_uppercase()),
+                                severity: Severity::Low,
+                                category: "dependency_cve".to_string(),
+                                title: format!(
+                                    "Dev-tool dependency advisory `{}` ({})",
+                                    pkg.name, pkg.version
+                                ),
+                                detail: format!(
+                                    "Build/test-only devDependency matched {} upstream advisory ID(s): {} (not shipped in compiled runtime apps).",
+                                    vulns.len(),
+                                    sample_ids.join(", ")
+                                ),
+                                path: report.target_name.clone(),
+                            });
+                        } else {
+                            runtime_hits += vulns.len();
+                            report.findings.push(Finding {
+                                id: format!("OSV_VULN_{}", pkg.name.to_ascii_uppercase()),
+                                severity: Severity::Medium,
+                                category: "dependency_cve".to_string(),
+                                title: format!(
+                                    "Vulnerable runtime dependency `{}` ({})",
+                                    pkg.name, pkg.version
+                                ),
+                                detail: format!(
+                                    "OSV.dev listed {} known vulnerability ID(s): {}",
+                                    vulns.len(),
+                                    sample_ids.join(", ")
+                                ),
+                                path: report.target_name.clone(),
+                            });
+                        }
                     }
                 }
             }
@@ -275,9 +303,22 @@ pub fn run_external_repo_checks(
                 id: "osv_dev".to_string(),
                 label: "OSV.dev Vulnerability Database".to_string(),
                 description: "Checked open-source libraries against known vulnerabilities.".to_string(),
-                status: if vuln_hits > 0 { "warning" } else { "clean" }.to_string(),
-                summary: if vuln_hits > 0 {
-                    format!("Found {vuln_hits} published vulnerability match(es) across {} packages.", queries.len())
+                status: if runtime_hits > 0 {
+                    "warning"
+                } else {
+                    "clean"
+                }
+                .to_string(),
+                summary: if runtime_hits > 0 {
+                    format!(
+                        "Found {runtime_hits} runtime dependency vulnerability match(es) across {} locked packages.",
+                        queries.len()
+                    )
+                } else if dev_hits > 0 {
+                    format!(
+                        "0 runtime dependency CVEs across {} checked packages ({dev_hits} dev-tool advisory noted).",
+                        queries.len()
+                    )
                 } else {
                     format!("0 known CVEs across {} checked packages.", queries.len())
                 },

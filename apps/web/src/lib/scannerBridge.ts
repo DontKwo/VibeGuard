@@ -19,6 +19,7 @@ import type {
   VirusTotalReview,
 } from "../types";
 import { browserCheckVirusTotalHash, browserCheckVirusTotalUrl } from "./virustotal";
+import { triggerDownload } from "./reportExport";
 
 const VT_STORAGE_KEY = "vibeguard_vt_api_key";
 
@@ -91,6 +92,7 @@ export interface RuntimeBridge {
   saveVtApiKey(apiKey: string): Promise<void>;
   pickExecutable(): Promise<string | null>;
   pickScanTarget(): Promise<string | null>;
+  saveReport(filename: string, content: string, formatKind: "json" | "md"): Promise<string | null>;
   listInstalledApps(): Promise<InstalledAppCandidate[]>;
   listSandboxApps(): Promise<SandboxAppRule[]>;
   saveSandboxApp(input: SaveSandboxAppInput): Promise<SavedSandboxAppResult>;
@@ -445,6 +447,16 @@ class BrowserWorkerBridge implements RuntimeBridge {
     return null;
   }
 
+  public async saveReport(
+    filename: string,
+    content: string,
+    formatKind: "json" | "md",
+  ): Promise<string | null> {
+    const mime = formatKind === "md" ? "text/markdown" : "application/json";
+    triggerDownload(filename, content, mime);
+    return null;
+  }
+
   public async listInstalledApps(): Promise<InstalledAppCandidate[]> {
     return [];
   }
@@ -781,6 +793,18 @@ class DesktopTauriBridge implements RuntimeBridge {
 
   public pickScanTarget(): Promise<string | null> {
     return this.tauri.invoke<string | null>("pick_scan_target_ipc");
+  }
+
+  public saveReport(
+    filename: string,
+    content: string,
+    formatKind: "json" | "md",
+  ): Promise<string | null> {
+    return this.tauri.invoke<string | null>("save_report_ipc", {
+      filename,
+      content,
+      formatKind,
+    });
   }
 
   public listInstalledApps(): Promise<InstalledAppCandidate[]> {

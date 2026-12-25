@@ -20,7 +20,7 @@ const SUSPICIOUS_WIN_IMPORTS: &[&str] = &[
 
 const PACKER_SECTION_MARKERS: &[&str] = &["UPX", "ASPACK", "MPRESS", "ENIGMA", "PETITE"];
 
-const SUSPICIOUS_UNIX_IMPORTS: &[&str] = &["ptrace", "dlopen", "mprotect", "execve"];
+const INJECTION_UNIX_IMPORTS: &[&str] = &["ptrace", "process_vm_writev", "memfd_create", "execveat", "fexecve"];
 
 const HIGH_RISK_ANDROID_PERMS: &[&str] = &[
     "BIND_ACCESSIBILITY_SERVICE",
@@ -82,6 +82,7 @@ pub fn inspect_native_binary(
     let mut has_embedded_signature = false;
     let mut packed_hint: Option<String> = None;
     let mut executable_section_high_entropy = false;
+    let mut rwx_sections: Vec<String> = Vec::new();
     let mut parsed_sections_checked = false;
     let mut format = format!("{kind:?}");
     let mut architecture = "unknown".to_string();
@@ -97,25 +98,30 @@ pub fn inspect_native_binary(
                 .is_some_and(|dir| dir.size > 0);
             for import in &pe.imports {
                 let name_str = import.name.as_ref();
-                if SUSPICIOUS_WIN_IMPORTS.contains(&name_str) {
+                if SUSPICIOUS_WIN_IMPORTS.contains(&name_str)
+                    && !suspicious_imports.iter().any(|s| s == name_str)
+                {
                     suspicious_imports.push(name_str.to_string());
                 }
             }
             for section in &pe.sections {
-                if let Ok(sec_name) = section.name() {
-                    let upper = sec_name.to_ascii_uppercase();
-                    if PACKER_SECTION_MARKERS.iter().any(|m| upper.contains(m)) {
-                        packed_hint = Some(format!("Packed section {sec_name}"));
-                    }
+                let sec_name = section.name().unwrap_or("section").to_string();
+                let upper = sec_name.to_ascii_uppercase();
+                if PACKER_SECTION_MARKERS.iter().any(|m| upper.contains(m)) {
+                    packed_hint = Some(format!("Packed section {sec_name}"));
                 }
                 const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+                const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
                 if section.characteristics & IMAGE_SCN_MEM_EXECUTE != 0 {
+                    if section.characteristics & IMAGE_SCN_MEM_WRITE != 0 {
+                        rwx_sections.push(sec_name.clone());
+                    }
                     parsed_sections_checked = true;
                     let start = section.pointer_to_raw_data as usize;
                     let size = section.size_of_raw_data as usize;
                     if start < data.len() && size > 0 {
                         let end = start.saturating_add(size).min(data.len());
-                        if shannon_entropy(&data[start..end]) > 7.55 {
+                        if shannon_entropy(&data[start..end]) > 7.65 {
                             executable_section_high_entropy = true;
                         }
                     }
@@ -127,20 +133,33 @@ pub fn inspect_native_binary(
             architecture = format!("e_machine={}", elf.header.e_machine);
             for dyn_sym in &elf.dynsyms {
                 if let Some(sym_name) = elf.dynstrtab.get_at(dyn_sym.st_name)
-                    && SUSPICIOUS_UNIX_IMPORTS.contains(&sym_name)
+                    && INJECTION_UNIX_IMPORTS.contains(&sym_name)
+                    && !suspicious_imports.iter().any(|s| s == sym_name)
                 {
                     suspicious_imports.push(sym_name.to_string());
                 }
             }
+            for ph in &elf.program_headers {
+                const PF_X: u32 = 0x1;
+                const PF_W: u32 = 0x2;
+                const PT_LOAD: u32 = 1;
+                if ph.p_type == PT_LOAD && (ph.p_flags & PF_X != 0) && (ph.p_flags & PF_W != 0) {
+                    rwx_sections.push(format!("PT_LOAD@0x{:x}", ph.p_vaddr));
+                }
+            }
             for sh in &elf.section_headers {
                 const SHF_EXECINSTR: u64 = 0x4;
+                const SHF_WRITE: u64 = 0x1;
                 if sh.sh_flags & SHF_EXECINSTR != 0 {
+                    if sh.sh_flags & SHF_WRITE != 0 {
+                        rwx_sections.push(format!("SH_0x{:x}", sh.sh_addr));
+                    }
                     parsed_sections_checked = true;
                     let start = sh.sh_offset as usize;
                     let size = sh.sh_size as usize;
                     if start < data.len() && size > 0 {
                         let end = start.saturating_add(size).min(data.len());
-                        if shannon_entropy(&data[start..end]) > 7.55 {
+                        if shannon_entropy(&data[start..end]) > 7.65 {
                             executable_section_high_entropy = true;
                         }
                     }
@@ -155,7 +174,9 @@ pub fn inspect_native_binary(
             });
             if let Ok(imports) = macho.imports() {
                 for imp in imports {
-                    if SUSPICIOUS_UNIX_IMPORTS.iter().any(|item| imp.name.contains(item)) {
+                    if INJECTION_UNIX_IMPORTS.iter().any(|item| imp.name.contains(item))
+                        && !suspicious_imports.iter().any(|s| s == imp.name)
+                    {
                         suspicious_imports.push(imp.name.to_string());
                     }
                 }
@@ -178,7 +199,21 @@ pub fn inspect_native_binary(
         }
     }
 
-    if packed_hint.is_some() || executable_section_high_entropy || (!parsed_sections_checked && entropy > 7.6) {
+    if !rwx_sections.is_empty() {
+        findings.push(Finding {
+            id: "BIN_RWX_MEMORY_SECTION".to_string(),
+            severity: Severity::High,
+            category: "packing".to_string(),
+            title: "Writable and executable memory section detected".to_string(),
+            detail: format!(
+                "Binary maps code sections with both write and execute permissions ({}), a strong hallmark of unpackers or shellcode loaders.",
+                rwx_sections.join(", ")
+            ),
+            path: path.to_string(),
+        });
+    }
+
+    if packed_hint.is_some() || executable_section_high_entropy || (!parsed_sections_checked && entropy > 7.75) {
         packed_hint.get_or_insert_with(|| format!("High executable entropy ({entropy:.2}/8.0)"));
         findings.push(Finding {
             id: "BIN_HIGH_ENTROPY".to_string(),
@@ -201,13 +236,43 @@ pub fn inspect_native_binary(
         });
     }
 
-    if !suspicious_imports.is_empty() {
+    let has_memfd_exec = suspicious_imports.iter().any(|s| s == "memfd_create")
+        && suspicious_imports.iter().any(|s| s == "execveat" || s == "fexecve");
+    let has_unix_inject = suspicious_imports.iter().any(|s| s == "ptrace")
+        && suspicious_imports.iter().any(|s| s == "process_vm_writev");
+    let has_win_inject = suspicious_imports.iter().any(|s| s == "VirtualAllocEx")
+        && suspicious_imports.iter().any(|s| {
+            matches!(
+                s.as_str(),
+                "WriteProcessMemory" | "CreateRemoteThread" | "NtUnmapViewOfSection" | "QueueUserAPC"
+            )
+        });
+
+    if has_memfd_exec || has_unix_inject || has_win_inject {
+        findings.push(Finding {
+            id: "BIN_PROCESS_INJECTION_COMBO".to_string(),
+            severity: Severity::High,
+            category: "imports".to_string(),
+            title: "Cross-process injection or fileless execution API combination".to_string(),
+            detail: format!("Imported API combo: {}", suspicious_imports.join(", ")),
+            path: path.to_string(),
+        });
+    } else if suspicious_imports.len() >= 2 {
         findings.push(Finding {
             id: "BIN_SENSITIVE_APIS".to_string(),
             severity: Severity::Medium,
             category: "imports".to_string(),
-            title: "Sensitive process or injection APIs imported".to_string(),
+            title: "Multiple sensitive process or memory APIs imported".to_string(),
             detail: format!("Imported APIs: {}", suspicious_imports.join(", ")),
+            path: path.to_string(),
+        });
+    } else if suspicious_imports.len() == 1 {
+        findings.push(Finding {
+            id: "BIN_HOOK_API".to_string(),
+            severity: Severity::Low,
+            category: "imports".to_string(),
+            title: "Single system hook or debug API imported".to_string(),
+            detail: format!("Imported API: {}", suspicious_imports[0]),
             path: path.to_string(),
         });
     }

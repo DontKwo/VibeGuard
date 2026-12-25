@@ -27,7 +27,8 @@ use windows::Win32::System::JobObjects::{
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_ALL_ACCESS};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
+    OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 
 use crate::SandboxPreset;
@@ -682,6 +683,157 @@ pub fn pick_executable_file() -> Option<String> {
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         None
+    }
+}
+
+/// Resolves VibeGuard's preferred writable reports directory inside its install location when writable,
+/// falling back to per-user app data when installed inside a read-only system application folder.
+pub fn preferred_reports_dir() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let candidate = exe_dir.join("reports");
+        if std::fs::create_dir_all(&candidate).is_ok() {
+            let probe = candidate.join(".vg_write_probe");
+            if std::fs::write(&probe, b"").is_ok() {
+                let _ = std::fs::remove_file(&probe);
+                return candidate;
+            }
+        }
+    }
+    let fallback = default_state_dir().join("reports");
+    let _ = std::fs::create_dir_all(&fallback);
+    fallback
+}
+
+/// Prompts the user to save a scan report starting inside VibeGuard's own reports folder (never Downloads).
+pub fn save_report_file(
+    suggested_filename: &str,
+    content: &str,
+    format_kind: &str,
+) -> Result<Option<String>, String> {
+    let default_dir = preferred_reports_dir();
+    let clean_name = suggested_filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("vibeguard-report.json");
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut buffer = vec![0u16; 1024];
+        let name_utf16: Vec<u16> = clean_name.encode_utf16().collect();
+        let copy_len = name_utf16.len().min(buffer.len().saturating_sub(1));
+        buffer[..copy_len].copy_from_slice(&name_utf16[..copy_len]);
+
+        let filter_str = if format_kind.eq_ignore_ascii_case("md") {
+            "Markdown Summary (*.md)\0*.md\0All Files (*.*)\0*.*\0\0"
+        } else {
+            "JSON Scan Report (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
+        };
+        let filter: Vec<u16> = filter_str.encode_utf16().collect();
+        let def_ext: Vec<u16> = if format_kind.eq_ignore_ascii_case("md") {
+            "md\0"
+        } else {
+            "json\0"
+        }
+        .encode_utf16()
+        .collect();
+        let initial_dir: Vec<u16> = format!("{}\0", default_dir.display()).encode_utf16().collect();
+        let title: Vec<u16> = "Save VibeGuard Scan Report\0".encode_utf16().collect();
+
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
+            lpstrFile: windows::core::PWSTR(buffer.as_mut_ptr()),
+            nMaxFile: buffer.len() as u32,
+            lpstrInitialDir: windows::core::PCWSTR(initial_dir.as_ptr()),
+            lpstrTitle: windows::core::PCWSTR(title.as_ptr()),
+            lpstrDefExt: windows::core::PCWSTR(def_ext.as_ptr()),
+            Flags: windows::Win32::UI::Controls::Dialogs::OPEN_FILENAME_FLAGS(
+                OFN_OVERWRITEPROMPT.0 | OFN_PATHMUSTEXIST.0 | OFN_NOCHANGEDIR.0,
+            ),
+            ..Default::default()
+        };
+        // SAFETY: Stack-allocated and Vec-backed UTF-16 buffers outlive synchronous GetSaveFileNameW call.
+        let picked = unsafe {
+            if GetSaveFileNameW(&mut ofn).as_bool() {
+                let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+                if len > 0 {
+                    Some(String::from_utf16_lossy(&buffer[..len]))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(dest) = picked {
+            std::fs::write(&dest, content.as_bytes())
+                .map_err(|err| format!("Failed writing report '{dest}': {err}"))?;
+            return Ok(Some(dest));
+        }
+        return Ok(None);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = format_kind;
+        let escaped_name = clean_name.replace('"', "");
+        let escaped_dir = default_dir.display().to_string().replace('"', "");
+        let script = format!(
+            "POSIX path of (choose file name with prompt \"Save VibeGuard Scan Report\" default location POSIX file \"{escaped_dir}\" default name \"{escaped_name}\")"
+        );
+        if let Ok(out) = Command::new("osascript").args(["-e", &script]).output()
+            && out.status.success()
+        {
+            let dest = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !dest.is_empty() {
+                std::fs::write(&dest, content.as_bytes())
+                    .map_err(|err| format!("Failed writing report '{dest}': {err}"))?;
+                return Ok(Some(dest));
+            }
+        }
+        Ok(None)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = format_kind;
+        let default_target = default_dir.join(clean_name);
+        let default_str = default_target.to_string_lossy().into_owned();
+        for (bin, args) in [
+            (
+                "zenity",
+                vec![
+                    "--file-selection".to_string(),
+                    "--save".to_string(),
+                    "--confirm-overwrite".to_string(),
+                    format!("--filename={default_str}"),
+                ],
+            ),
+            ("kdialog", vec!["--getsavefilename".to_string(), default_str.clone()]),
+        ] {
+            if let Ok(out) = Command::new(bin).args(&args).output() {
+                if out.status.success() {
+                    let dest = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !dest.is_empty() {
+                        std::fs::write(&dest, content.as_bytes())
+                            .map_err(|err| format!("Failed writing report '{dest}': {err}"))?;
+                        return Ok(Some(dest));
+                    }
+                }
+                return Ok(None);
+            }
+        }
+        std::fs::write(&default_target, content.as_bytes())
+            .map_err(|err| format!("Failed writing report '{default_str}': {err}"))?;
+        Ok(Some(default_str))
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (format_kind, clean_name, content, default_dir);
+        Ok(None)
     }
 }
 

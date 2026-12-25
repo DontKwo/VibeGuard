@@ -7,7 +7,8 @@ use zip::ZipArchive;
 use crate::magic;
 use crate::parsers;
 use crate::repo;
-use crate::types::{ContentKind, Finding, ScanLimits, Severity, VirtualEntry};
+use crate::shortcut;
+use crate::types::{ContentKind, Finding, ScanLimits, Severity};
 use crate::yara_engine::YaraScanner;
 
 /// Recursively inspects ZIP, TAR/GZIP, DEB (`ar`), and DMG/PKG containers within strict bounds.
@@ -324,14 +325,15 @@ fn inspect_inner_entry(
     truncated_reason: &mut Option<String>,
     build_files: &mut Vec<String>,
 ) {
-    crate::check_eicar_spec(full_path, buf, findings);
-    let _ = yara.scan_slice(full_path, buf, findings);
     let inner_kind = magic::detect_content_kind(full_path, buf);
-    let virtual_entry = VirtualEntry {
-        path: full_path.to_string(),
-        data: buf.to_vec(),
-    };
-    repo::inspect_repo_entry(&virtual_entry, findings, build_files);
+    crate::check_disguised_extension(full_path, findings);
+    crate::check_spoofed_document_payload(full_path, inner_kind, findings);
+    crate::check_trojan_bidi(full_path, buf, findings);
+    crate::check_eicar_spec(full_path, buf, findings);
+
+    if !repo::is_non_executable_doc(full_path) && !repo::is_test_source_path(full_path) {
+        let _ = yara.scan_slice(full_path, buf, findings);
+    }
 
     match inner_kind {
         ContentKind::Archive | ContentKind::MacOsAppBundle | ContentKind::LinuxDeb => {
@@ -349,9 +351,38 @@ fn inspect_inner_entry(
                 build_files,
             );
         }
-        ContentKind::WindowsPe | ContentKind::LinuxElf | ContentKind::MacOsMachO => {
+        ContentKind::WindowsPe
+        | ContentKind::LinuxElf
+        | ContentKind::LinuxAppImage
+        | ContentKind::MacOsMachO => {
             let entropy = parsers::shannon_entropy(buf);
             let _ = parsers::inspect_native_binary(full_path, buf, inner_kind, entropy, findings);
+        }
+        ContentKind::AndroidApk
+        | ContentKind::AndroidAab
+        | ContentKind::AndroidApks
+        | ContentKind::AndroidXapk => {
+            let _ = parsers::inspect_android_package(
+                full_path,
+                buf,
+                &[],
+                limits,
+                findings,
+                truncated_reason,
+            );
+        }
+        ContentKind::Shortcut => {
+            shortcut::inspect_shortcut(full_path, buf, findings);
+        }
+        ContentKind::Script | ContentKind::MacroDocument | ContentKind::BrowserExtension => {
+            if !repo::is_test_source_path(full_path) {
+                repo::inspect_script_or_manifest(full_path, buf, inner_kind, findings);
+            } else {
+                repo::inspect_text_secrets_if_utf8(full_path, buf, findings);
+            }
+        }
+        ContentKind::PlainText => {
+            repo::inspect_text_secrets_if_utf8(full_path, buf, findings);
         }
         _ => {}
     }

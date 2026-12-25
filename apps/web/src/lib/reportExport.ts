@@ -49,12 +49,20 @@ export function triggerDownload(filename: string, content: string, mimeType: str
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export function buildReportFilename(report: ScanReport, formatKind: "json" | "md"): string {
+  return `${safeBaseName(report.target_name)}-vibeguard-report.${formatKind}`;
+}
+
+export function serializeReportJson(report: ScanReport): string {
+  return JSON.stringify(report, null, 2);
+}
+
 export function exportScanReportJson(report: ScanReport): void {
-  const name = `${safeBaseName(report.target_name)}-vibeguard-report.json`;
-  triggerDownload(name, JSON.stringify(report, null, 2), "application/json");
+  const name = buildReportFilename(report, "json");
+  triggerDownload(name, serializeReportJson(report), "application/json");
 }
 
 export function exportScanReportMarkdown(report: ScanReport): void {
-  const name = `${safeBaseName(report.target_name)}-vibeguard-report.md`;
+  const name = buildReportFilename(report, "md");
   triggerDownload(name, formatReportMarkdown(report), "text/markdown");
 }

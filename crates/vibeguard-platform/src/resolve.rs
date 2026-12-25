@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -10,7 +10,7 @@ use vibeguard_core::Scanner;
 use vibeguard_core::shortcut::parse_shortcut_metadata;
 use vibeguard_core::types::{Finding, ScanReport, ScanToolConfig, Severity, Verdict, VirtualEntry};
 
-use crate::external_tools::{run_external_file_checks, run_external_repo_checks};
+use crate::external_tools::{RepoPackageQuery, run_external_file_checks, run_external_repo_checks};
 use crate::read_download_origin;
 
 /// Result of resolving shortcuts (`.lnk`, `.desktop`, `.url`, `.app`) and filesystem symlinks.
@@ -421,7 +421,7 @@ fn collect_directory_tree(
     visited_dirs: &mut HashSet<PathBuf>,
     out: &mut Vec<VirtualEntry>,
 ) {
-    if out.len() >= 1024 {
+    if out.len() >= 2048 {
         return;
     }
     let canonical_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
@@ -432,7 +432,7 @@ fn collect_directory_tree(
         return;
     };
     for entry in read_dir.flatten() {
-        if out.len() >= 1024 {
+        if out.len() >= 2048 {
             break;
         }
         let path = entry.path();
@@ -477,8 +477,13 @@ fn collect_directory_tree(
                 }
                 _ => path.clone(),
             };
+            let max_entry_bytes = if matches!(name.as_ref(), "package-lock.json" | "Cargo.lock") {
+                2 * 1024 * 1024
+            } else {
+                512 * 1024
+            };
             if let Ok(meta) = std::fs::metadata(&target_file)
-                && meta.len() <= 512 * 1024
+                && meta.len() <= max_entry_bytes
                 && let Ok(data) = std::fs::read(&target_file)
             {
                 let rel = path
@@ -492,9 +497,72 @@ fn collect_directory_tree(
     }
 }
 
-fn extract_repo_packages(entries: &[VirtualEntry]) -> Vec<(String, String, String)> {
-    let mut pkgs = Vec::new();
+fn is_exact_semver(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with(['^', '~', '>', '<', '*', '=', ' '])
+        && !trimmed.contains("||")
+        && trimmed.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+}
+
+fn extract_npm_lock_versions(lock_text: &str) -> BTreeMap<String, (String, bool)> {
+    let mut locked = BTreeMap::new();
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(lock_text) else {
+        return locked;
+    };
+    if let Some(packages_map) = json["packages"].as_object() {
+        for (pkg_path, info) in packages_map {
+            if !pkg_path.starts_with("node_modules/") {
+                continue;
+            }
+            let pkg_name = pkg_path.rsplit("node_modules/").next().unwrap_or("");
+            if pkg_name.is_empty() {
+                continue;
+            }
+            if let Some(ver) = info["version"].as_str() {
+                let is_dev = info["dev"].as_bool().unwrap_or(false)
+                    || info["devOptional"].as_bool().unwrap_or(false);
+                locked.insert(pkg_name.to_string(), (ver.to_string(), is_dev));
+            }
+        }
+    }
+    if locked.is_empty()
+        && let Some(deps_map) = json["dependencies"].as_object()
+    {
+        for (pkg_name, info) in deps_map {
+            if let Some(ver) = info["version"].as_str() {
+                let is_dev = info["dev"].as_bool().unwrap_or(false);
+                locked.insert(pkg_name.clone(), (ver.to_string(), is_dev));
+            }
+        }
+    }
+    locked
+}
+
+fn extract_repo_packages(entries: &[VirtualEntry]) -> Vec<RepoPackageQuery> {
+    let mut npm_locks: BTreeMap<String, BTreeMap<String, (String, bool)>> = BTreeMap::new();
     for entry in entries {
+        let lower = entry.path.to_ascii_lowercase();
+        let name = lower.rsplit('/').next().unwrap_or(&lower);
+        if name == "package-lock.json"
+            && let Ok(text) = std::str::from_utf8(&entry.data)
+        {
+            let dir_key = entry
+                .path
+                .rsplit_once('/')
+                .map(|(dir, _)| dir.to_string())
+                .unwrap_or_default();
+            npm_locks.insert(dir_key, extract_npm_lock_versions(text));
+        }
+    }
+
+    let mut pkgs: Vec<RepoPackageQuery> = Vec::new();
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+
+    for entry in entries {
+        if pkgs.len() >= 25 {
+            break;
+        }
         let lower = entry.path.to_ascii_lowercase();
         let name = lower.rsplit('/').next().unwrap_or(&lower);
         let Ok(text) = std::str::from_utf8(&entry.data) else {
@@ -503,16 +571,39 @@ fn extract_repo_packages(entries: &[VirtualEntry]) -> Vec<(String, String, Strin
         if name == "package.json"
             && let Ok(json) = serde_json::from_str::<serde_json::Value>(text)
         {
-            for section in ["dependencies", "devDependencies"] {
+            let dir_key = entry
+                .path
+                .rsplit_once('/')
+                .map(|(dir, _)| dir.to_string())
+                .unwrap_or_default();
+            let lock_map = npm_locks.get(&dir_key);
+            for (section, default_dev) in [("dependencies", false), ("devDependencies", true)] {
                 if let Some(map) = json[section].as_object() {
                     for (pkg, ver_val) in map {
-                        let ver = ver_val
-                            .as_str()
-                            .unwrap_or("")
-                            .trim_start_matches(['^', '~', '=', '>', '<', ' '])
-                            .to_string();
-                        if !pkg.trim().is_empty() && pkgs.len() < 25 {
-                            pkgs.push(("npm".to_string(), pkg.clone(), ver));
+                        if pkgs.len() >= 25 || pkg.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((locked_ver, locked_dev)) = lock_map.and_then(|m| m.get(pkg)) {
+                            let is_dev = default_dev || *locked_dev;
+                            if seen.insert(("npm".to_string(), pkg.clone(), locked_ver.clone())) {
+                                pkgs.push(RepoPackageQuery {
+                                    ecosystem: "npm".to_string(),
+                                    name: pkg.clone(),
+                                    version: locked_ver.clone(),
+                                    is_dev,
+                                });
+                            }
+                        } else if !default_dev
+                            && let Some(raw_ver) = ver_val.as_str()
+                            && is_exact_semver(raw_ver)
+                            && seen.insert(("npm".to_string(), pkg.clone(), raw_ver.trim().to_string()))
+                        {
+                            pkgs.push(RepoPackageQuery {
+                                ecosystem: "npm".to_string(),
+                                name: pkg.clone(),
+                                version: raw_ver.trim().to_string(),
+                                is_dev: false,
+                            });
                         }
                     }
                 }
@@ -523,8 +614,15 @@ fn extract_repo_packages(entries: &[VirtualEntry]) -> Vec<(String, String, Strin
                 if clean.is_empty() || clean.starts_with('#') {
                     continue;
                 }
-                if let Some((pkg, ver)) = clean.split_once("==") {
-                    pkgs.push(("PyPI".to_string(), pkg.trim().to_string(), ver.trim().to_string()));
+                if let Some((pkg, ver)) = clean.split_once("==")
+                    && seen.insert(("PyPI".to_string(), pkg.trim().to_string(), ver.trim().to_string()))
+                {
+                    pkgs.push(RepoPackageQuery {
+                        ecosystem: "PyPI".to_string(),
+                        name: pkg.trim().to_string(),
+                        version: ver.trim().to_string(),
+                        is_dev: false,
+                    });
                 }
                 if pkgs.len() >= 25 {
                     break;

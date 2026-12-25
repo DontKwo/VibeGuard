@@ -144,6 +144,7 @@ window.__TAURI_INTERNALS__ = {
     if (cmd === "get_vt_api_key_ipc") return null;
     if (cmd === "pick_executable_ipc") return "tools/tool-runner.exe";
     if (cmd === "pick_scan_target_ipc") return "Desktop/ToolRunner.lnk";
+    if (cmd === "save_report_ipc") return "reports/" + (args?.filename || "report.json");
     if (cmd === "check_virustotal_ipc") return { sha256: "0".repeat(64), report_url: "https://www.virustotal.com/gui/file/" + "0".repeat(64), upload_url: "https://www.virustotal.com/gui/", status: "not_found", malicious_count: 0, suspicious_count: 0, undetected_count: 0, harmless_count: 0, flagged_vendors: [], meaningful_name: null, summary: "Not found", instructions: "ok" };
     if (cmd === "check_virustotal_url_ipc") return { sha256: "aHR0cHM6Ly9leGFtcGxlLmNvbQ", report_url: "https://www.virustotal.com/gui/url/aHR0cHM6Ly9leGFtcGxlLmNvbQ", upload_url: "https://www.virustotal.com/gui/", status: "ok", malicious_count: 0, suspicious_count: 0, undetected_count: 85, harmless_count: 7, flagged_vendors: [], meaningful_name: "https://example.com", summary: "0 malicious, 0 suspicious out of 92 VirusTotal engines.", instructions: "ok" };
     if (cmd === "get_extras_snapshot_ipc") return { downloads_dir: "Downloads", downloads_file_count: 1, quarantine: [{ id: "q1", original_path: "Downloads/bad.exe", vault_path: "vault/q1.vgvault", sha256: "a".repeat(64), quarantined_at_unix: 1000, reason: "Suspicious" }] };
@@ -223,6 +224,7 @@ async function runWithPlaywright(chromium, outDir, hashes) {
 
 async function runWithCdp(chromePath, outDir, hashes) {
   const userDir = fs.mkdtempSync(path.join(os.tmpdir(), "vg-cdp-"));
+  const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), "vg-cdp-dl-"));
   const chrome = spawn(
     chromePath,
     [
@@ -252,6 +254,11 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await cdp.connect();
     await cdp.call("Page.enable");
     await cdp.call("Runtime.enable");
+    await cdp.call("Browser.setDownloadBehavior", {
+      behavior: "allow",
+      downloadPath: downloadDir,
+      eventsEnabled: false,
+    });
     await cdp.call("Emulation.setDeviceMetricsOverride", {
       width: 1280,
       height: 800,
@@ -636,6 +643,7 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await new Promise((resolve) => setTimeout(resolve, 250));
     try {
       fs.rmSync(userDir, { recursive: true, force: true });
+      fs.rmSync(downloadDir, { recursive: true, force: true });
     } catch {
       // Ignore transient Windows file lock during browser shutdown.
     }

@@ -20,7 +20,7 @@ import { NetworkFirewallPanel } from "./components/NetworkFirewallPanel";
 import { SandboxPanel } from "./components/SandboxPanel";
 import { ScannerWorkspace, type CheckMode } from "./components/ScannerWorkspace";
 import { fetchPublicGitHubRepo, parseGitHubRepoUrl } from "./lib/githubFetch";
-import { exportScanReportJson, exportScanReportMarkdown } from "./lib/reportExport";
+import { buildReportFilename, formatReportMarkdown, serializeReportJson } from "./lib/reportExport";
 import { createRuntimeBridge, type RuntimeBridge } from "./lib/scannerBridge";
 import { NATIVE_DOWNLOAD_LINKS, UI_STRINGS, defaultScanToolConfig } from "./strings";
 import type {
@@ -872,8 +872,32 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               onSubmitVtUrl={(): Promise<void> => handleCheckVirusTotal(true)}
               onSaveVtApiKey={handleSaveVtApiKey}
               onOpenExternalUrl={handleOpenExternalUrl}
-              onExportJson={exportScanReportJson}
-              onExportMd={exportScanReportMarkdown}
+              onExportJson={(rep): void => {
+                const name = buildReportFilename(rep, "json");
+                void bridge
+                  .saveReport(name, serializeReportJson(rep), "json")
+                  .then((savedPath) => {
+                    if (savedPath) {
+                      setStatusNote(`Saved report to ${savedPath}`);
+                    }
+                  })
+                  .catch((err: unknown) =>
+                    setErrorText(err instanceof Error ? err.message : String(err)),
+                  );
+              }}
+              onExportMd={(rep): void => {
+                const name = buildReportFilename(rep, "md");
+                void bridge
+                  .saveReport(name, formatReportMarkdown(rep), "md")
+                  .then((savedPath) => {
+                    if (savedPath) {
+                      setStatusNote(`Saved report summary to ${savedPath}`);
+                    }
+                  })
+                  .catch((err: unknown) =>
+                    setErrorText(err instanceof Error ? err.message : String(err)),
+                  );
+              }}
               onOpenDownloadsModal={(): void => setDownloadsModalOpen(true)}
               onSendToSandbox={(exePath, appName): void => {
                 setSandboxExe(exePath);

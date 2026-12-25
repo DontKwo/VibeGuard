@@ -93,8 +93,26 @@ pub fn inspect_web_url(raw_url: &str, profile: EngineProfile) -> Result<ScanRepo
     let is_ipv4_literal = !host_lower.is_empty()
         && host_lower.split('.').count() == 4
         && host_lower.split('.').all(|oct| oct.parse::<u8>().is_ok());
+    let is_dword_or_octal_ip = !host_lower.is_empty()
+        && (host_lower.parse::<u32>().is_ok()
+            || (host_lower.starts_with('0')
+                && host_lower.contains('.')
+                && host_lower
+                    .split('.')
+                    .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()))));
     let is_loopback = host_lower == "localhost" || host_lower == "127.0.0.1" || host_lower == "::1";
-    let is_numeric_ip = is_ipv4_literal || host_lower.starts_with("0x");
+    let is_numeric_ip = is_ipv4_literal || is_dword_or_octal_ip || host_lower.starts_with("0x");
+
+    if !host_no_port.is_ascii() {
+        findings.push(Finding {
+            id: "URL_HOMOGRAPH_HOST".to_string(),
+            severity: Severity::High,
+            category: "url_deception".to_string(),
+            title: "Domain contains non-ASCII lookalike characters".to_string(),
+            detail: format!("Host '{host_no_port}' mixes non-ASCII characters that may mimic a trusted domain."),
+            path: url.clone(),
+        });
+    }
 
     if is_numeric_ip && !is_loopback {
         findings.push(Finding {
@@ -103,6 +121,20 @@ pub fn inspect_web_url(raw_url: &str, profile: EngineProfile) -> Result<ScanRepo
             category: "url_host".to_string(),
             title: "URL points directly to a raw IP address".to_string(),
             detail: format!("Host '{host_no_port}' bypasses domain identity verification."),
+            path: url.clone(),
+        });
+    }
+
+    if path_and_query.to_ascii_lowercase().contains("-encodedcommand")
+        || lower.contains("javascript:")
+        || lower.contains("data:text/html")
+    {
+        findings.push(Finding {
+            id: "URL_SCRIPT_SCHEME".to_string(),
+            severity: Severity::High,
+            category: "url_deception".to_string(),
+            title: "Nested executable script or command payload in URL".to_string(),
+            detail: "Contains embedded javascript:, HTML data payload, or encoded shell command inside the URL.".to_string(),
             path: url.clone(),
         });
     }
@@ -139,17 +171,6 @@ pub fn inspect_web_url(raw_url: &str, profile: EngineProfile) -> Result<ScanRepo
             category: "download_target".to_string(),
             title: "URL directly targets an executable or installer".to_string(),
             detail: "Scan the downloaded file locally and on VirusTotal before launching.".to_string(),
-            path: url.clone(),
-        });
-    }
-
-    if lower.contains("javascript:") || lower.contains("data:text/html") {
-        findings.push(Finding {
-            id: "URL_SCRIPT_SCHEME".to_string(),
-            severity: Severity::High,
-            category: "url_deception".to_string(),
-            title: "Nested executable script payload in URL".to_string(),
-            detail: "Contains embedded javascript: or HTML data payload inside the URL.".to_string(),
             path: url.clone(),
         });
     }

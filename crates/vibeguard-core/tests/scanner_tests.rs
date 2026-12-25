@@ -242,3 +242,105 @@ fn supports_scan_depth_modes_double_extensions_and_defense_tamper_rules() {
     assert_eq!(tamper_report.verdict, Verdict::Suspicious);
     assert!(tamper_report.findings.iter().any(|f| f.id.contains("Suspicious_Defense_Tampering")));
 }
+
+#[test]
+fn detects_spoofed_docs_trojan_bidi_elf_injection_and_expanded_yara() {
+    let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()).expect("scanner");
+
+    let mut fake_pdf = vec![0u8; 128];
+    fake_pdf[0] = b'M';
+    fake_pdf[1] = b'Z';
+    let spoofed = scanner.scan_bytes("invoice.pdf", &fake_pdf, None, &[]);
+    assert_eq!(spoofed.verdict, Verdict::Suspicious);
+    assert!(spoofed.findings.iter().any(|f| f.id == "SPOOFED_EXECUTABLE_AS_DOC"));
+
+    let bidi_text = format!("const check = true; // \u{202e}evil_override\u{202c}\n");
+    let bidi_report = scanner.scan_bytes("script.js", bidi_text.as_bytes(), None, &[]);
+    assert_eq!(bidi_report.verdict, Verdict::Suspicious);
+    assert!(bidi_report.findings.iter().any(|f| f.id == "TROJAN_BIDI_OVERRIDE"));
+
+    let persist_script = ["reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v Upd /d %TEMP%\\a.exe"].concat();
+    let persist_report = scanner.scan_bytes("run.bat", persist_script.as_bytes(), None, &[]);
+    assert_eq!(persist_report.verdict, Verdict::Suspicious);
+    assert!(persist_report.findings.iter().any(|f| f.id.contains("Suspicious_Persistence_Dropper")));
+
+    let macro_doc = ["Sub AutoOpen()\nCreateObject(\"WScript", ".Shell\").Run \"calc\"\nEnd Sub"].concat();
+    let macro_report = scanner.scan_bytes("form.vbs", macro_doc.as_bytes(), None, &[]);
+    assert_eq!(macro_report.verdict, Verdict::Suspicious);
+    assert!(macro_report.findings.iter().any(|f| f.id.contains("Suspicious_Macro_AutoExec_Dropper")));
+
+    let mac_bypass = ["xattr -d com.apple.quarantine ./app && chmod +x ./app"].concat();
+    let mac_report = scanner.scan_bytes("install.sh", mac_bypass.as_bytes(), None, &[]);
+    assert_eq!(mac_report.verdict, Verdict::Suspicious);
+    assert!(mac_report.findings.iter().any(|f| f.id.contains("Suspicious_MacOS_Gatekeeper_Bypass")));
+}
+
+#[test]
+fn passes_all_dontkwo_repos_download_links_and_release_archives() {
+    let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()).expect("scanner");
+    let download_urls = [
+        "https://github.com/DontKwo/VibeGuard",
+        "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Windows-Setup.exe",
+        "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-macOS.dmg",
+        "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Linux.deb",
+        "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Linux.tar.gz",
+        "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Android.apk",
+        "https://dontkwo.github.io/VibeGuard/",
+        "https://github.com/DontKwo/vaultpilot",
+        "https://github.com/DontKwo/vaultpilot/releases/latest/download/VaultPilot-Windows.zip",
+        "https://github.com/DontKwo/vaultpilot/releases/latest/download/VaultPilot-macOS.dmg",
+        "https://github.com/DontKwo/vaultpilot/releases/latest/download/VaultPilot-Linux.tar.gz",
+        "https://github.com/DontKwo/vaultpilot/releases/latest/download/VaultPilot-Android.apk",
+        "https://github.com/DontKwo/FOSSEverything",
+        "https://github.com/DontKwo/FOSSEverything/releases/latest/download/FOSSEverything-Windows-Installer.exe",
+        "https://github.com/DontKwo/FOSSEverything/releases/latest/download/FOSSEverything-Windows-Portable.zip",
+        "https://github.com/DontKwo/FOSSEverything/releases/latest/download/FOSSEverything-Android.apk",
+        "https://github.com/DontKwo/OpenUniversalRadio",
+        "https://github.com/DontKwo/OpenUniversalRadio/releases/latest/download/OpenUniversalRadio-Windows.exe",
+        "https://github.com/DontKwo/RocketAutoDesigner",
+        "https://github.com/DontKwo/RocketAutoDesigner/releases/latest/download/RocketAutoDesigner-Windows.exe",
+        "https://github.com/DontKwo/AutoSpanish",
+        "https://github.com/DontKwo/AutoSpanish/releases/latest/download/AutoSpanish-Windows.exe",
+        "https://github.com/DontKwo/MovePlanner",
+        "https://github.com/DontKwo/MovePlanner/releases/latest/download/MovePlanner-Windows.exe",
+        "https://github.com/DontKwo/OpenRecipeBook",
+        "https://github.com/DontKwo/OpenRecipeBook/releases/latest/download/OpenRecipeBook-Windows.exe",
+        "https://github.com/DontKwo/formulaflash",
+        "https://github.com/DontKwo/formulaflash/releases/latest/download/FormulaFlash-Windows.exe",
+        "https://github.com/DontKwo/time-is-money-sim",
+        "https://github.com/DontKwo/time-is-money-sim/releases/latest/download/TimeIsMoneySim-Windows.exe",
+        "https://github.com/DontKwo/sane-windows",
+        "https://github.com/DontKwo/sane-windows/releases/latest/download/SaneWindows-Windows.exe",
+        "https://github.com/DontKwo/ai-dev-tools",
+        "https://github.com/DontKwo/ai-dev-tools/releases/latest/download/ai-dev-tools-Windows.exe",
+        "https://github.com/DontKwo/CarFinder",
+        "https://github.com/DontKwo/dontkwo.github.io",
+        "https://github.com/DontKwo/Gadgetbridge-Colmi2",
+        "https://github.com/DontKwo/DontKwo",
+    ];
+    for url in download_urls {
+        let rep = scanner.scan_url(url).expect("valid github url");
+        assert_eq!(rep.verdict, Verdict::NoThreatsFound, "URL {url} flagged cleanly: {:?}", rep.findings);
+    }
+
+    // Release ZIP containing legitimate compiled binaries (.exe/.dll/.so) must pass cleanly.
+    let mut valid_pe = vec![0u8; 256];
+    valid_pe[0] = b'M';
+    valid_pe[1] = b'Z';
+    valid_pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+    valid_pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+    // COFF Machine x86 (0x014c), NumberOfSections=0, SizeOfOptionalHeader=0xe0, Characteristics=0x0102
+    valid_pe[0x44..0x46].copy_from_slice(&0x014cu16.to_le_bytes());
+    valid_pe[0x54..0x56].copy_from_slice(&0x00e0u16.to_le_bytes());
+    valid_pe[0x56..0x58].copy_from_slice(&0x0102u16.to_le_bytes());
+    // PE32 Optional Header magic (0x010b)
+    valid_pe[0x58..0x5a].copy_from_slice(&0x010bu16.to_le_bytes());
+
+    let release_zip = build_zip(&[
+        ("VaultPilot/VaultPilot.exe", &valid_pe),
+        ("VaultPilot/_internal/python312.dll", &valid_pe),
+        ("VaultPilot/README.txt", b"VaultPilot release bundle"),
+    ]);
+    let zip_report = scanner.scan_bytes("VaultPilot-Windows.zip", &release_zip, None, &[]);
+    assert_eq!(zip_report.verdict, Verdict::NoThreatsFound, "zip findings: {:?}", zip_report.findings);
+}

@@ -130,6 +130,8 @@ impl Scanner {
         let entropy = parsers::shannon_entropy(&prefix);
         let mut findings = Vec::new();
         check_disguised_extension(name, &mut findings);
+        check_spoofed_document_payload(name, detected_type, &mut findings);
+        check_trojan_bidi(name, &prefix, &mut findings);
         let mut truncated_reason = None;
         let mut tool_checks = Vec::new();
         if config.use_yara {
@@ -278,6 +280,8 @@ impl Scanner {
         let entropy = parsers::shannon_entropy(data);
 
         check_disguised_extension(name, &mut findings);
+        check_spoofed_document_payload(name, detected_type, &mut findings);
+        check_trojan_bidi(name, data, &mut findings);
         check_eicar_spec(name, data, &mut findings);
         if config.use_yara {
             let before = findings.len();
@@ -505,9 +509,14 @@ impl Scanner {
             if config.use_secret_audit {
                 repo::inspect_repo_entry(entry, &mut findings, &mut build_files_detected);
             }
+            let entry_kind = magic::detect_content_kind(&entry.path, &entry.data);
+            check_disguised_extension(&entry.path, &mut findings);
+            check_spoofed_document_payload(&entry.path, entry_kind, &mut findings);
+            check_trojan_bidi(&entry.path, &entry.data, &mut findings);
             check_eicar_spec(&entry.path, &entry.data, &mut findings);
             if config.use_yara
                 && !repo::is_non_executable_doc(&entry.path)
+                && !repo::is_test_source_path(&entry.path)
                 && let Err(err) = self.yara.scan_slice(&entry.path, &entry.data, &mut findings)
             {
                 truncated_reason = Some(format!("Rule scan error on {}: {err}", entry.path));
@@ -628,7 +637,7 @@ pub fn recompute_report_verdict(report: &mut ScanReport) {
     report.reasons = reasons;
 }
 
-fn check_disguised_extension(path: &str, findings: &mut Vec<Finding>) {
+pub(crate) fn check_disguised_extension(path: &str, findings: &mut Vec<Finding>) {
     let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let lower_name = file_name.to_ascii_lowercase();
     let double_ext_pairs = [
@@ -642,6 +651,75 @@ fn check_disguised_extension(path: &str, findings: &mut Vec<Finding>) {
             category: "deception".to_string(),
             title: "Filename disguises a runnable program as a safe document".to_string(),
             detail: format!("'{file_name}' hides a program extension behind a normal document extension."),
+            path: path.to_string(),
+        });
+    }
+}
+
+pub(crate) fn check_spoofed_document_payload(
+    path: &str,
+    detected_type: ContentKind,
+    findings: &mut Vec<Finding>,
+) {
+    let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let lower_name = file_name.to_ascii_lowercase();
+    let passive_extensions = [
+        ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg", ".mp3", ".mp4",
+        ".wav", ".flac", ".ogg", ".txt", ".csv", ".tsv", ".json", ".xml", ".md", ".docx",
+        ".xlsx", ".pptx", ".odt", ".ods", ".rtf",
+    ];
+    let claims_passive_file = passive_extensions.iter().any(|ext| lower_name.ends_with(ext));
+    let is_native_or_package = matches!(
+        detected_type,
+        ContentKind::WindowsPe
+            | ContentKind::WindowsMsi
+            | ContentKind::LinuxElf
+            | ContentKind::LinuxAppImage
+            | ContentKind::MacOsMachO
+            | ContentKind::AndroidApk
+    );
+    if claims_passive_file && is_native_or_package {
+        findings.push(Finding {
+            id: "SPOOFED_EXECUTABLE_AS_DOC".to_string(),
+            severity: Severity::High,
+            category: "deception".to_string(),
+            title: "Executable program disguised with a document or media extension".to_string(),
+            detail: format!(
+                "'{file_name}' has a passive document/media extension, but its raw bytes are actually {detected_type:?}."
+            ),
+            path: path.to_string(),
+        });
+    }
+}
+
+pub(crate) fn check_trojan_bidi(path: &str, data: &[u8], findings: &mut Vec<Finding>) {
+    let is_bidi = |ch: char| matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    if path.chars().any(is_bidi) {
+        findings.push(Finding {
+            id: "TROJAN_BIDI_OVERRIDE".to_string(),
+            severity: Severity::High,
+            category: "deception".to_string(),
+            title: "Hidden right-to-left filename override character detected".to_string(),
+            detail: format!(
+                "Filename '{path}' uses invisible Unicode direction characters commonly abused to visually reverse '.exe' into '.pdf'."
+            ),
+            path: path.to_string(),
+        });
+        return;
+    }
+    if data.len() <= 2 * 1024 * 1024
+        && !repo::is_test_source_path(path)
+        && let Ok(text) = std::str::from_utf8(data)
+        && text.chars().any(is_bidi)
+    {
+        findings.push(Finding {
+            id: "TROJAN_BIDI_OVERRIDE".to_string(),
+            severity: Severity::High,
+            category: "deception".to_string(),
+            title: "Trojan Source hidden Unicode direction character detected".to_string(),
+            detail: format!(
+                "Text content in '{path}' contains invisible Unicode bidi overrides that can reorder code differently from what editors display."
+            ),
             path: path.to_string(),
         });
     }

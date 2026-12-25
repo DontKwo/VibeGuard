@@ -33,7 +33,7 @@ use vibeguard_platform::resolve::{
 use vibeguard_platform::sandbox::{
     InstalledAppCandidate, IsolationStrength, SandboxPolicy, create_sandbox_wrapper_and_shortcut,
     current_isolation_strength, discover_installed_apps, launch_app_rule_detached, launch_sandboxed,
-    pick_executable_file, pick_scan_target_file, remove_sandbox_rule_artifacts,
+    pick_executable_file, pick_scan_target_file, remove_sandbox_rule_artifacts, save_report_file,
     set_windows_ifeo_batch, set_windows_ifeo_debugger, try_dispatch_sandbox_cli,
 };
 use vibeguard_platform::virustotal::{
@@ -540,6 +540,15 @@ fn pick_executable_ipc() -> Option<String> {
 #[tauri::command]
 fn pick_scan_target_ipc() -> Option<String> {
     pick_scan_target_file()
+}
+
+#[tauri::command]
+fn save_report_ipc(
+    filename: String,
+    content: String,
+    format_kind: String,
+) -> Result<Option<String>, String> {
+    save_report_file(&filename, &content, &format_kind)
 }
 
 #[tauri::command]
@@ -1505,6 +1514,7 @@ fn main() -> ExitCode {
         save_vt_api_key_ipc,
         pick_executable_ipc,
         pick_scan_target_ipc,
+        save_report_ipc,
         list_installed_apps_ipc,
         list_sandbox_apps_ipc,
         save_sandbox_app_ipc,
