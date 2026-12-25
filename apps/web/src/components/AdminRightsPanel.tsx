@@ -17,27 +17,29 @@ import { UI_STRINGS } from "../strings";
 import type {
   AdminHolderEntry,
   AdminSnapshot,
+  AppDiscoveryTier,
   BatchAdminRevokeItem,
   InstalledAppCandidate,
 } from "../types";
+import { AppTierSelect } from "./AppTierSelect";
 import { DurationPicker, toDurationSeconds, type DurationUnit } from "./DurationPicker";
-import { RubberBandScroll } from "./MotionPrimitives";
+import { InfoGuideButton, RubberBandScroll } from "./MotionPrimitives";
 
 function friendlyHolderScope(scope: string): string {
   if (scope.includes("Running Elevated")) {
-    return "Currently running with Admin access";
+    return "Running as Admin";
   }
   if (scope.includes("Always Run as Admin")) {
     return "Always opens as Admin";
   }
   if (scope.includes("Background Task") || scope.includes("Scheduled Task")) {
-    return "Background task with Admin rights";
+    return "Admin Background Task";
   }
   if (scope === "Temporary Admin Grant") {
-    return "Temporary Admin access given";
+    return "Temporary Admin Grant";
   }
   if (scope === "Temporarily Revoked Admin") {
-    return "Admin access temporarily paused";
+    return "Admin Temporarily Paused";
   }
   return scope;
 }
@@ -45,6 +47,9 @@ function friendlyHolderScope(scope: string): string {
 export function AdminRightsPanel({
   snapshot,
   installedApps,
+  appTier,
+  tierCounts,
+  onChangeAppTier,
   sessionUnlocked,
   onRefresh,
   onUnlockSession,
@@ -61,6 +66,9 @@ export function AdminRightsPanel({
 }: {
   snapshot: AdminSnapshot | null;
   installedApps: InstalledAppCandidate[];
+  appTier: AppDiscoveryTier;
+  tierCounts: Record<AppDiscoveryTier, number>;
+  onChangeAppTier: (next: AppDiscoveryTier) => void;
   sessionUnlocked: boolean;
   onRefresh: () => Promise<void>;
   onUnlockSession: () => Promise<void>;
@@ -191,9 +199,9 @@ export function AdminRightsPanel({
 
   return (
     <div className="space-y-6">
-      <p className="m-0 text-sm text-[var(--ui-muted)] ui-selectable-text">
-        {UI_STRINGS.pageGuides.admin}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <InfoGuideButton guide={UI_STRINGS.pageGuides.admin} id="admin.info_toggle" />
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-4">
         <div className="flex items-center gap-3">
@@ -266,15 +274,24 @@ export function AdminRightsPanel({
           label="How long should temporary Admin grants or pauses stay active?"
           amount={durationAmount}
           unit={durationUnit}
+          showPresets={false}
           onChangeAmount={setDurationAmount}
           onChangeUnit={setDurationUnit}
         />
       </div>
 
       <div className="rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-5 space-y-4">
-        <strong className="text-sm font-semibold">
-          1. Give Temporary Admin Rights to Apps ({installedApps.length} discovered)
-        </strong>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <strong className="text-sm font-semibold">
+            1. Give Temporary Admin Rights to Apps ({installedApps.length} shown)
+          </strong>
+          <AppTierSelect
+            tier={appTier}
+            counts={tierCounts}
+            onChangeTier={onChangeAppTier}
+            id="admin.tier_select"
+          />
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-52 flex-1">
@@ -288,6 +305,7 @@ export function AdminRightsPanel({
               type="search"
               value={appSearch}
               aria-label="Search installed programs"
+              title={UI_STRINGS.tooltips.adminProgramSearch}
               placeholder="Search installed programs..."
               onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setAppSearch(ev.target.value)}
               className="vg-search-input w-full"
@@ -318,6 +336,7 @@ export function AdminRightsPanel({
                   data-testid="admin.program_checkbox"
                   checked={checked}
                   aria-label={`Select ${app.name} for temporary admin`}
+                  title={`Include or exclude ${app.name} when applying temporary Admin rights`}
                   onChange={(): void => toggleOneProgram(app.executable_path)}
                   className="h-5 w-5 shrink-0"
                 />
@@ -338,6 +357,7 @@ export function AdminRightsPanel({
             data-testid="admin.grant_input"
             type="text"
             aria-label="Or enter a program path manually"
+            title={UI_STRINGS.tooltips.adminGrantInput}
             placeholder="Or paste/browse a program file path..."
             value={grantExePath}
             onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setGrantExePath(ev.target.value)}
@@ -371,6 +391,7 @@ export function AdminRightsPanel({
             <select
               id="admin.combined_net"
               data-testid="admin.combined_net"
+              title={UI_STRINGS.tooltips.adminCombinedNet}
               value={alsoNetworkAction}
               onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void =>
                 setAlsoNetworkAction(ev.target.value as "none" | "block" | "allow")
@@ -382,11 +403,15 @@ export function AdminRightsPanel({
               <option value="allow">Also Temporarily Allow Internet for these apps</option>
             </select>
           </div>
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ui-muted)]">
+          <label
+            className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ui-muted)]"
+            title={UI_STRINGS.tooltips.adminLaunchElevated}
+          >
             <input
               id="admin.launch_elevated"
               data-testid="admin.launch_elevated"
               type="checkbox"
+              title={UI_STRINGS.tooltips.adminLaunchElevated}
               checked={launchElevatedNow}
               onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
                 setLaunchElevatedNow(ev.target.checked)
@@ -453,6 +478,7 @@ export function AdminRightsPanel({
               type="search"
               value={holderSearch}
               aria-label="Filter items with admin rights"
+              title={UI_STRINGS.tooltips.adminHolderSearch}
               placeholder="Search running apps or tasks..."
               onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setHolderSearch(ev.target.value)}
               className="vg-search-input w-full"
@@ -508,9 +534,9 @@ export function AdminRightsPanel({
               return (
                 <div
                   key={holder.id}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3"
+                  className="flex flex-wrap items-center justify-between gap-3 py-2.5 md:flex-nowrap"
                 >
-                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     {selectable && (
                       <label className="vg-check-target" title={`Select ${holder.name}`}>
                         <input
@@ -518,19 +544,20 @@ export function AdminRightsPanel({
                           data-testid="admin.holder_checkbox"
                           checked={selectedHolderIds.has(holder.id)}
                           aria-label={`Select ${holder.name}`}
+                          title={`Select ${holder.name} for batch Admin change`}
                           onChange={(): void => toggleOneHolder(holder.id)}
                         />
                       </label>
                     )}
-                    <div className="min-w-0 flex-1 space-y-1">
+                    <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <strong className="text-sm">{holder.name}</strong>
-                        <span className="rounded-md bg-[var(--ui-surface-2)] px-2 py-0.5 text-xs text-[var(--ui-muted)]">
+                        <strong className="truncate text-sm">{holder.name}</strong>
+                        <span className="shrink-0 rounded-md bg-[var(--ui-surface-2)] px-2 py-0.5 text-xs text-[var(--ui-muted)]">
                           {friendlyHolderScope(holder.scope)}
                         </span>
                         {holder.is_critical && (
                           <span
-                            className="rounded-md px-2 py-0.5 text-xs font-semibold"
+                            className="shrink-0 rounded-md px-2 py-0.5 text-xs font-semibold"
                             style={{ backgroundColor: "var(--ui-warn-soft)", color: "var(--ui-warn)" }}
                           >
                             Protected Windows Process
@@ -538,7 +565,7 @@ export function AdminRightsPanel({
                         )}
                         {holder.expires_at_unix && (
                           <span
-                            className="rounded-md px-2 py-0.5 text-xs font-semibold"
+                            className="shrink-0 rounded-md px-2 py-0.5 text-xs font-semibold"
                             style={{ backgroundColor: "var(--ui-accent-soft)", color: "var(--ui-accent)" }}
                           >
                             Ends {new Date(holder.expires_at_unix * 1000).toLocaleTimeString()}
@@ -546,14 +573,17 @@ export function AdminRightsPanel({
                         )}
                       </div>
                       {holder.executable_path && (
-                        <div className="vg-mono text-xs text-[var(--ui-muted)] ui-selectable-text">
+                        <div
+                          className="vg-mono truncate text-xs text-[var(--ui-muted)] ui-selectable-text"
+                          title={holder.executable_path}
+                        >
                           {holder.executable_path}
                         </div>
                       )}
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     {holder.active_override ? (
                       <button
                         type="button"

@@ -78,25 +78,26 @@ describe("VibeGuard browser helpers", () => {
       verdict: "no_threats_found",
     };
     const urlMd = formatReportMarkdown(urlReport);
-    expect(urlMd).toContain("https://www.virustotal.com/gui/url/aHR0cHM6Ly9leGFtcGxlLmNvbQ");
+    expect(urlMd).toContain("https://www.virustotal.com/gui/search?query=https%3A%2F%2Fexample.com");
   });
 
-  it("generates direct VirusTotal file and URL links matching v3 encoding", () => {
+  it("generates direct VirusTotal file and search URL links cleanly", () => {
     expect(buildVirusTotalFileUrl("ABCD")).toBe("https://www.virustotal.com/gui/file/abcd");
     expect(encodeVirusTotalUrlId("https://example.com")).toBe("aHR0cHM6Ly9leGFtcGxlLmNvbQ");
     expect(buildVirusTotalUrlReportLink("https://example.com")).toBe(
-      "https://www.virustotal.com/gui/url/aHR0cHM6Ly9leGFtcGxlLmNvbQ",
+      "https://www.virustotal.com/gui/search?query=https%3A%2F%2Fexample.com",
     );
     expect(buildVirusTotalSearchUrl("https://github.com/DontKwo/VibeGuard")).toContain(
-      "https://www.virustotal.com/gui/url/",
+      "https://www.virustotal.com/gui/search?query=",
     );
   });
 
   it("includes Browser Web edition, per-page guides, tooltips, scan modes, and human sandbox descriptions", () => {
     expect(NATIVE_DOWNLOAD_LINKS.some((entry) => entry.platform.includes("Browser"))).toBe(true);
-    expect(Object.values(UI_STRINGS.pageGuides).every((text) => text.startsWith("How to use:"))).toBe(true);
+    expect(Object.values(UI_STRINGS.pageGuides).every((text) => text.trim().length > 20)).toBe(true);
     expect(Object.values(UI_STRINGS.tooltips).every((text) => text.trim().length >= 12)).toBe(true);
-    expect(Object.keys(UI_STRINGS.tabs)).toEqual(["check", "network", "admin", "sandbox", "quarantine"]);
+    expect(Object.keys(UI_STRINGS.tabs)).toEqual(["check", "network", "admin", "sandbox"]);
+    expect(defaultScanToolConfig().depth).toBe("deep");
     expect(defaultScanToolConfig("quick").use_archive_unpack).toBe(false);
     expect(defaultScanToolConfig("deep").use_virustotal).toBe(true);
     expect(SCAN_MODE_META.deep.label).toBe("Deep Scan");

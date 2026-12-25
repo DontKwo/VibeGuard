@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive,
   Box,
   Download,
   ExternalLink,
@@ -18,7 +17,6 @@ import { AdminRightsPanel } from "./components/AdminRightsPanel";
 import type { BatchProgressState } from "./components/InstalledProgramsPanel";
 import { IconCrossfade, MaskRevealDialog, useConfirmPulse } from "./components/MotionPrimitives";
 import { NetworkFirewallPanel } from "./components/NetworkFirewallPanel";
-import { QuarantinePanel } from "./components/QuarantinePanel";
 import { SandboxPanel } from "./components/SandboxPanel";
 import { ScannerWorkspace, type CheckMode } from "./components/ScannerWorkspace";
 import { fetchPublicGitHubRepo, parseGitHubRepoUrl } from "./lib/githubFetch";
@@ -28,9 +26,9 @@ import { NATIVE_DOWNLOAD_LINKS, UI_STRINGS, defaultScanToolConfig } from "./stri
 import type {
   AdminHolderEntry,
   AdminSnapshot,
+  AppDiscoveryTier,
   BatchAdminRevokeItem,
   ExternalToolAvailability,
-  ExtrasSnapshot,
   InstalledAppCandidate,
   PlatformCapability,
   SandboxAppRule,
@@ -42,7 +40,7 @@ import type {
   VirusTotalReview,
 } from "./types";
 
-type ActiveTab = "check" | "network" | "admin" | "sandbox" | "quarantine";
+type ActiveTab = "check" | "network" | "admin" | "sandbox";
 
 function VibeGuardLogoMark(): React.ReactElement {
   return (
@@ -123,7 +121,8 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [activeTab, setActiveTab] = useState<ActiveTab>("check");
   const [checkMode, setCheckMode] = useState<CheckMode>("single");
-  const [scanConfig, setScanConfig] = useState<ScanToolConfig>(() => defaultScanToolConfig("medium"));
+  const [scanConfig, setScanConfig] = useState<ScanToolConfig>(() => defaultScanToolConfig("deep"));
+  const [appListTier, setAppListTier] = useState<AppDiscoveryTier>("user_apps");
   const [externalTools, setExternalTools] = useState<ExternalToolAvailability[]>([]);
   const [dragging, setDragging] = useState<boolean>(false);
   const [scanning, setScanning] = useState<boolean>(false);
@@ -137,8 +136,6 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
   const [adminSnap, setAdminSnap] = useState<AdminSnapshot | null>(null);
   const [sessionUnlocked, setSessionUnlocked] = useState<boolean>(false);
   const [sandboxInfo, setSandboxInfo] = useState<SandboxInfo | null>(null);
-  const [extrasSnap, setExtrasSnap] = useState<ExtrasSnapshot | null>(null);
-  const [quarantineInputPath, setQuarantineInputPath] = useState<string>("");
   const [netAppPath, setNetAppPath] = useState<string>("");
   const [netMedium, setNetMedium] = useState<string>("all");
   const [netRules, setNetRules] = useState<SystemFirewallRule[]>([]);
@@ -154,7 +151,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
   const [sandboxCreateShortcut, setSandboxCreateShortcut] = useState<boolean>(true);
   const [sandboxTryIfeo, setSandboxTryIfeo] = useState<boolean>(true);
   const [sandboxMemoryMb, setSandboxMemoryMb] = useState<number>(512);
-  const [sandboxTimeLimitSecs, setSandboxTimeLimitSecs] = useState<number>(300);
+  const [sandboxTimeLimitSecs, setSandboxTimeLimitSecs] = useState<number>(0);
   const [installedApps, setInstalledApps] = useState<InstalledAppCandidate[]>([]);
   const [programResults, setProgramResults] = useState<Record<string, ScanReport>>({});
   const [programVtResults, setProgramVtResults] = useState<Record<string, VirusTotalReview>>({});
@@ -202,13 +199,35 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
     setSessionUnlocked(Boolean(snap.is_app_elevated || snap.session_unlocked));
   }, [bridge]);
 
-  const refreshQuarantine = useCallback(async (): Promise<void> => {
-    if (bridge.mode !== "desktop") {
-      return;
+  const tierCounts = useMemo<Record<AppDiscoveryTier, number>>(() => {
+    let user = 0;
+    let desktop = 0;
+    for (const app of installedApps) {
+      const t = app.tier || "user_apps";
+      if (t === "user_apps") {
+        user += 1;
+        desktop += 1;
+      } else if (t === "desktop_apps") {
+        desktop += 1;
+      }
     }
-    const snap = await bridge.getExtrasSnapshot();
-    setExtrasSnap(snap);
-  }, [bridge]);
+    return {
+      user_apps: user > 0 ? user : installedApps.length,
+      desktop_apps: desktop > 0 ? desktop : installedApps.length,
+      system_all: installedApps.length,
+    };
+  }, [installedApps]);
+
+  const tieredInstalledApps = useMemo(() => {
+    if (appListTier === "system_all") {
+      return installedApps;
+    }
+    if (appListTier === "desktop_apps") {
+      return installedApps.filter((app) => (app.tier || "user_apps") !== "system_all");
+    }
+    const onlyUser = installedApps.filter((app) => (app.tier || "user_apps") === "user_apps");
+    return onlyUser.length > 0 ? onlyUser : installedApps;
+  }, [installedApps, appListTier]);
 
   useEffect(() => {
     let mounted = true;
@@ -279,12 +298,8 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
         .listSandboxApps()
         .then((rules) => setSandboxApps(Array.isArray(rules) ? rules : []))
         .catch((err: unknown) => setErrorText(err instanceof Error ? err.message : String(err)));
-    } else if (activeTab === "quarantine") {
-      void refreshQuarantine().catch((err: unknown) =>
-        setErrorText(err instanceof Error ? err.message : String(err)),
-      );
     }
-  }, [bridge, activeTab, refreshNetworkRules, refreshAdminSnapshot, refreshQuarantine]);
+  }, [bridge, activeTab, refreshNetworkRules, refreshAdminSnapshot]);
 
   const handleUnlockSession = useCallback(async (): Promise<void> => {
     setErrorText(null);
@@ -303,15 +318,15 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
 
   const maybeAutoFetchVirusTotal = useCallback(
     async (scanned: ScanReport, targetUrl: string | null): Promise<void> => {
-      const key = vtApiKey.trim();
-      if (!key || !scanConfig.use_virustotal) {
+      if (!scanConfig.use_virustotal) {
         return;
       }
+      const key = vtApiKey.trim();
       setVtChecking(true);
       try {
         const res =
           targetUrl || scanned.detected_type === "web_url"
-            ? await bridge.checkVirusTotalUrl(targetUrl || scanned.target_name, key, false)
+            ? await bridge.checkVirusTotalUrl(targetUrl || scanned.target_name, key, Boolean(key))
             : await bridge.checkVirusTotal(scanned.sha256, key);
         setVtReview(res);
       } catch {
@@ -602,13 +617,6 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       tip: "Run apps safely inside a restricted sandbox bubble",
       Icon: Box,
     },
-    {
-      id: "quarantine",
-      testId: "nav.quarantine",
-      label: UI_STRINGS.tabs.quarantine,
-      tip: "Lock risky files inside Safe Vault so they cannot run",
-      Icon: Archive,
-    },
   ];
 
   return (
@@ -692,21 +700,6 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
             >
               <Box className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{UI_STRINGS.tabs.sandbox}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="nav.quarantine"
-              aria-pressed={activeTab === "quarantine"}
-              title={navItems[4].tip}
-              onClick={(): void => setActiveTab("quarantine")}
-              className={
-                activeTab === "quarantine"
-                  ? "ui-btn-primary justify-start border-0 md:w-full"
-                  : "justify-start border-0 text-[var(--ui-muted)] md:w-full"
-              }
-            >
-              <Archive className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{UI_STRINGS.tabs.quarantine}</span>
             </button>
           </nav>
         </div>
@@ -849,7 +842,10 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               omnibarValue={omnibarValue}
               onChangeOmnibar={setOmnibarValue}
               capabilities={capabilities}
-              installedApps={installedApps}
+              installedApps={tieredInstalledApps}
+              appTier={appListTier}
+              tierCounts={tierCounts}
+              onChangeAppTier={setAppListTier}
               programResults={programResults}
               programVtResults={programVtResults}
               scanningProgramPath={scanningProgramPath}
@@ -888,15 +884,6 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                 setNetAppPath(exePath);
                 setActiveTab("network");
               }}
-              onQuarantineReport={(exePath, reason): void =>
-                setPendingConfirm({
-                  label: `Lock ${exePath} safely inside Safe Vault so it cannot run?`,
-                  run: async (): Promise<void> => {
-                    const rec = await bridge.quarantineFile(exePath, reason);
-                    setStatusNote(`Locked inside Safe Vault (${rec.vault_path}).`);
-                  },
-                })
-              }
               onRefreshPrograms={(): void => {
                 void refreshInstalledApps();
               }}
@@ -942,7 +929,10 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               onChangeAppPath={setNetAppPath}
               medium={netMedium}
               onChangeMedium={setNetMedium}
-              installedApps={installedApps}
+              installedApps={tieredInstalledApps}
+              appTier={appListTier}
+              tierCounts={tierCounts}
+              onChangeAppTier={setAppListTier}
               rules={netRules}
               sessionUnlocked={sessionUnlocked}
               onUnlockSession={handleUnlockSession}
@@ -1026,7 +1016,10 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
           {activeTab === "admin" && bridge.mode === "desktop" && (
             <AdminRightsPanel
               snapshot={adminSnap}
-              installedApps={installedApps}
+              installedApps={tieredInstalledApps}
+              appTier={appListTier}
+              tierCounts={tierCounts}
+              onChangeAppTier={setAppListTier}
               sessionUnlocked={sessionUnlocked}
               onRefresh={refreshAdminSnapshot}
               onUnlockSession={handleUnlockSession}
@@ -1119,7 +1112,10 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
           {activeTab === "sandbox" && bridge.mode === "desktop" && (
             <SandboxPanel
               sandboxInfo={sandboxInfo}
-              installedApps={installedApps}
+              installedApps={tieredInstalledApps}
+              appTier={appListTier}
+              tierCounts={tierCounts}
+              onChangeAppTier={setAppListTier}
               sandboxApps={sandboxApps}
               sandboxExe={sandboxExe}
               onChangeExe={setSandboxExe}
@@ -1205,38 +1201,6 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                 setSandboxApps(await bridge.listSandboxApps());
                 setStatusNote(`Removed sandbox wrapper for ${rule.app_name}.`);
               }}
-            />
-          )}
-
-          {activeTab === "quarantine" && bridge.mode === "desktop" && (
-            <QuarantinePanel
-              snapshot={extrasSnap}
-              quarantinePath={quarantineInputPath}
-              onChangeQuarantinePath={setQuarantineInputPath}
-              onBrowseFile={async (): Promise<void> => {
-                const picked = await bridge.pickScanTarget();
-                if (picked) {
-                  setQuarantineInputPath(picked);
-                }
-              }}
-              onQuarantineFile={async (): Promise<void> => {
-                const rec = await bridge.quarantineFile(quarantineInputPath.trim(), "Locked from Safe Vault");
-                setStatusNote(`Locked ${rec.original_path} inside Safe Vault.`);
-                setQuarantineInputPath("");
-                await refreshQuarantine();
-              }}
-              onRestoreItem={async (id): Promise<void> => {
-                const dest = await bridge.restoreQuarantine(id);
-                setStatusNote(`Restored file back to ${dest}.`);
-                await refreshQuarantine();
-              }}
-              onScanDownloads={(dir): void => {
-                setActiveTab("check");
-                setCheckMode("single");
-                setOmnibarValue(dir);
-                void handleScanPath(dir);
-              }}
-              onRefresh={refreshQuarantine}
             />
           )}
         </div>

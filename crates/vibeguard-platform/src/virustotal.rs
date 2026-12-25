@@ -56,12 +56,28 @@ pub fn direct_virustotal_urls(sha256: &str) -> (String, String) {
     )
 }
 
-/// Builds direct VirusTotal GUI report URL for an arbitrary HTTP/HTTPS URL without network requests.
+/// Percent-encodes a raw string cleanly for URL query parameters.
+fn encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() * 2);
+    for byte in raw.bytes() {
+        let is_unreserved =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Builds direct VirusTotal search/report URL for an arbitrary HTTP/HTTPS URL without network requests.
 pub fn direct_virustotal_web_url(raw_url: &str) -> (String, String) {
     let clean_url = raw_url.trim();
-    let id = virustotal_url_id(clean_url);
+    let encoded = encode_query_component(clean_url);
     (
-        format!("https://www.virustotal.com/gui/url/{id}"),
+        format!("https://www.virustotal.com/gui/search?query={encoded}"),
         "https://www.virustotal.com/gui/".to_string(),
     )
 }
@@ -398,7 +414,15 @@ pub fn lookup_virustotal_url(
         };
     }
 
-    parse_virustotal_v3_response(&url_id, &report_url, &upload_url, &instructions, &body_text)
+    let mut review = parse_virustotal_v3_response(&url_id, &report_url, &upload_url, &instructions, &body_text);
+    if review.status == "ok"
+        && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&body_text)
+        && let Some(vt_id) = parsed["data"]["id"].as_str()
+        && !vt_id.trim().is_empty()
+    {
+        review.report_url = format!("https://www.virustotal.com/gui/url/{}", vt_id.trim());
+    }
+    review
 }
 
 /// Parses VirusTotal API v3 `/files/{hash}` JSON into structured vendor verdict summary.

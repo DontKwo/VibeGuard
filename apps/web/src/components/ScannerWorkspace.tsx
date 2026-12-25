@@ -16,11 +16,11 @@ import {
   ShieldCheck,
   ShieldQuestion,
   SlidersHorizontal,
-  Trash2,
   Upload,
 } from "lucide-react";
 import { SCAN_MODE_META, UI_STRINGS, defaultScanToolConfig } from "../strings";
 import type {
+  AppDiscoveryTier,
   ExternalToolAvailability,
   InstalledAppCandidate,
   PlatformCapability,
@@ -33,7 +33,7 @@ import type {
 } from "../types";
 import { buildVirusTotalFileUrl, buildVirusTotalUrlReportLink } from "../lib/virustotal";
 import { InstalledProgramsPanel, type BatchProgressState } from "./InstalledProgramsPanel";
-import { ExpandMorph, IconCrossfade, MoreOptionsMenu } from "./MotionPrimitives";
+import { ExpandMorph, IconCrossfade, InfoGuideButton, MoreOptionsMenu } from "./MotionPrimitives";
 
 export type CheckMode = "single" | "programs";
 
@@ -120,6 +120,9 @@ export function ScannerWorkspace({
   onChangeOmnibar,
   capabilities,
   installedApps,
+  appTier,
+  tierCounts,
+  onChangeAppTier,
   programResults,
   programVtResults,
   scanningProgramPath,
@@ -144,7 +147,6 @@ export function ScannerWorkspace({
   onOpenDownloadsModal,
   onSendToSandbox,
   onSendToNetwork,
-  onQuarantineReport,
   onRefreshPrograms,
   onScanOneProgram,
   onScanProgramBatch,
@@ -166,6 +168,9 @@ export function ScannerWorkspace({
   onChangeOmnibar: (val: string) => void;
   capabilities: PlatformCapability[];
   installedApps: InstalledAppCandidate[];
+  appTier: AppDiscoveryTier;
+  tierCounts: Record<AppDiscoveryTier, number>;
+  onChangeAppTier: (next: AppDiscoveryTier) => void;
   programResults: Record<string, ScanReport>;
   programVtResults: Record<string, VirusTotalReview>;
   scanningProgramPath: string | null;
@@ -190,7 +195,6 @@ export function ScannerWorkspace({
   onOpenDownloadsModal: () => void;
   onSendToSandbox: (exePath: string, appName: string) => void;
   onSendToNetwork: (exePath: string) => void;
-  onQuarantineReport: (exePath: string, reason: string) => void;
   onRefreshPrograms: () => void;
   onScanOneProgram: (app: InstalledAppCandidate) => Promise<void>;
   onScanProgramBatch: (apps: InstalledAppCandidate[], useVt: boolean) => Promise<void>;
@@ -358,6 +362,9 @@ export function ScannerWorkspace({
         ) : (
           <InstalledProgramsPanel
             installedApps={installedApps}
+            appTier={appTier}
+            tierCounts={tierCounts}
+            onChangeAppTier={onChangeAppTier}
             resultsByPath={programResults}
             vtResultsByPath={programVtResults}
             scanningPath={scanningProgramPath}
@@ -374,9 +381,7 @@ export function ScannerWorkspace({
         )
       ) : (
         <div className="space-y-6">
-          <p className="m-0 text-sm text-[var(--ui-muted)] ui-selectable-text">
-            {UI_STRINGS.pageGuides.checkSingle}
-          </p>
+          <InfoGuideButton guide={UI_STRINGS.pageGuides.checkSingle} id="check.info_toggle" />
 
           <div
             data-testid="scan.dropzone"
@@ -487,6 +492,7 @@ export function ScannerWorkspace({
                 data-testid="scan.omnibar_input"
                 type="text"
                 aria-label={UI_STRINGS.omnibarLabel}
+                title={UI_STRINGS.tooltips.omnibarInput}
                 placeholder={UI_STRINGS.omnibarPlaceholder}
                 value={omnibarValue}
                 onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeOmnibar(ev.target.value)}
@@ -595,6 +601,7 @@ export function ScannerWorkspace({
                         checked={checked}
                         disabled={!tool.available}
                         aria-label={`Use ${tool.label}`}
+                        title={`${tool.label}: ${tool.description}`}
                         onChange={(): void => toggleTool(tool.id)}
                         className="mt-0.5 h-5 w-5 shrink-0"
                       />
@@ -811,6 +818,37 @@ export function ScannerWorkspace({
                     )}
                   </div>
                 )}
+
+                <MoreOptionsMenu
+                  label={UI_STRINGS.virustotal.keyLabel}
+                  tooltip="Configure optional VirusTotal API v3 key so inline vendor scores fetch automatically"
+                >
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <input
+                      id="vt.api_key_input"
+                      data-testid="vt.api_key_input"
+                      type="password"
+                      aria-label={UI_STRINGS.virustotal.keyLabel}
+                      title={UI_STRINGS.tooltips.vtApiInput}
+                      placeholder={UI_STRINGS.virustotal.keyPlaceholder}
+                      value={vtApiKey}
+                      onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
+                        onChangeVtApiKey(ev.target.value)
+                      }
+                      className="min-w-48 flex-1"
+                    />
+                    <button
+                      type="button"
+                      data-testid="vt.save_key_btn"
+                      title={UI_STRINGS.tooltips.vtSaveKey}
+                      onClick={(): void => {
+                        void onSaveVtApiKey();
+                      }}
+                    >
+                      <span>{UI_STRINGS.virustotal.saveKeyBtn}</span>
+                    </button>
+                  </div>
+                </MoreOptionsMenu>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 border-t border-[var(--ui-border)] pt-4">
@@ -834,21 +872,6 @@ export function ScannerWorkspace({
                     >
                       <Network className="h-4 w-4" aria-hidden="true" />
                       <span>Block Internet</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="report.quarantine_btn"
-                      className="ui-btn-danger"
-                      title={UI_STRINGS.tooltips.quickQuarantine}
-                      onClick={(): void =>
-                        onQuarantineReport(
-                          lastScannedDiskPath,
-                          report.reasons[0] || "Locked from scanner",
-                        )
-                      }
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                      <span>Lock in Safe Vault</span>
                     </button>
                   </>
                 )}
@@ -919,36 +942,6 @@ export function ScannerWorkspace({
                       </button>
                     </div>
                   </div>
-
-                  <MoreOptionsMenu
-                    label={UI_STRINGS.virustotal.keyLabel}
-                    tooltip="Configure optional VirusTotal API v3 key for automatic inline lookups"
-                  >
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <input
-                        id="vt.api_key_input"
-                        data-testid="vt.api_key_input"
-                        type="password"
-                        aria-label={UI_STRINGS.virustotal.keyLabel}
-                        placeholder={UI_STRINGS.virustotal.keyPlaceholder}
-                        value={vtApiKey}
-                        onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
-                          onChangeVtApiKey(ev.target.value)
-                        }
-                        className="min-w-48 flex-1"
-                      />
-                      <button
-                        type="button"
-                        data-testid="vt.save_key_btn"
-                        title={UI_STRINGS.tooltips.vtSaveKey}
-                        onClick={(): void => {
-                          void onSaveVtApiKey();
-                        }}
-                      >
-                        <span>{UI_STRINGS.virustotal.saveKeyBtn}</span>
-                      </button>
-                    </div>
-                  </MoreOptionsMenu>
 
                   {report.android_info && (
                     <div className="rounded-xl bg-[var(--ui-surface-2)] p-3 text-xs ui-selectable-text">

@@ -17,9 +17,9 @@ Try the zero-install [Browser Scanner on GitHub Pages](https://dontkwo.github.io
 | Platform | Download | How to Install |
 | :--- | :--- | :--- |
 | **Browser (Web)** | [Open Browser Scanner](https://dontkwo.github.io/VibeGuard/) | Zero install via WebAssembly ([User Guide](docs/USER_GUIDE.md#1-check-anything)) |
-| **Windows** | [VibeGuard-Windows.exe](https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Windows.exe) | [Windows Install Steps](docs/INSTALLATION.md#windows) |
-| **macOS** | [VibeGuard-macOS.zip](https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-macOS.zip) | [macOS Install Steps](docs/INSTALLATION.md#macos) |
-| **Linux** | [VibeGuard-Linux.tar.gz](https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Linux.tar.gz) | [Linux Install Steps](docs/INSTALLATION.md#linux) |
+| **Windows** | [VibeGuard-Windows-Setup.exe](https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Windows-Setup.exe) | [Windows Install Steps](docs/INSTALLATION.md#windows) |
+| **macOS** | [VibeGuard-macOS.dmg](https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-macOS.dmg) | [macOS Install Steps](docs/INSTALLATION.md#macos) |
+| **Linux** | [VibeGuard-Linux.tar.gz](https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Linux.tar.gz) (`VibeGuard-Linux.deb` on Releases) | [Linux Install Steps](docs/INSTALLATION.md#linux) |
 | **Android** | [VibeGuard-Android.apk](https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Android.apk) | [Android APK Guide](docs/APK_INSTALLATION.md) |
 
 Browse release notes on [All Releases](https://github.com/DontKwo/VibeGuard/releases/latest).

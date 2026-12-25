@@ -15,8 +15,7 @@ export function encodeVirusTotalUrlId(rawUrl: string): string {
 }
 
 export function buildVirusTotalUrlReportLink(rawUrl: string): string {
-  const urlId = encodeVirusTotalUrlId(rawUrl);
-  return `https://www.virustotal.com/gui/url/${urlId}`;
+  return `https://www.virustotal.com/gui/search?query=${encodeURIComponent(rawUrl.trim())}`;
 }
 
 export function buildVirusTotalSearchUrl(query: string): string {

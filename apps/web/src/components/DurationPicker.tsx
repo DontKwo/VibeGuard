@@ -1,5 +1,6 @@
 import React from "react";
 import { Clock } from "lucide-react";
+import { UI_STRINGS } from "../strings";
 
 export type DurationUnit = "seconds" | "minutes" | "hours" | "forever";
 
@@ -21,12 +22,14 @@ export function DurationPicker({
   label,
   amount,
   unit,
+  showPresets = true,
   onChangeAmount,
   onChangeUnit,
 }: {
   label: string;
   amount: number;
   unit: DurationUnit;
+  showPresets?: boolean;
   onChangeAmount: (next: number) => void;
   onChangeUnit: (next: DurationUnit) => void;
 }): React.ReactElement {
@@ -45,6 +48,7 @@ export function DurationPicker({
           max={99999}
           disabled={unit === "forever"}
           aria-label={`${label} number`}
+          title={UI_STRINGS.tooltips.durationAmount}
           value={unit === "forever" ? "" : amount}
           placeholder={unit === "forever" ? "No timer" : "10"}
           onWheel={(ev: React.WheelEvent<HTMLInputElement>): void => ev.currentTarget.blur()}
@@ -60,6 +64,7 @@ export function DurationPicker({
           id="duration.unit"
           data-testid="duration.unit"
           aria-label={`${label} unit`}
+          title={UI_STRINGS.tooltips.durationUnit}
           value={unit}
           onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void =>
             onChangeUnit(ev.target.value as DurationUnit)
@@ -70,41 +75,43 @@ export function DurationPicker({
           <option value="hours">Hours</option>
           <option value="forever">Keep permanently (no timer)</option>
         </select>
-        <div className="flex flex-wrap gap-1.5">
-          <button
-            type="button"
-            data-testid="duration.preset_10m"
-            title="Set timer to 10 minutes"
-            onClick={(): void => {
-              onChangeAmount(10);
-              onChangeUnit("minutes");
-            }}
-            className="text-xs"
-          >
-            10 min
-          </button>
-          <button
-            type="button"
-            data-testid="duration.preset_1h"
-            title="Set timer to 1 hour"
-            onClick={(): void => {
-              onChangeAmount(1);
-              onChangeUnit("hours");
-            }}
-            className="text-xs"
-          >
-            1 hr
-          </button>
-          <button
-            type="button"
-            data-testid="duration.preset_forever"
-            title="Keep active until you turn it off"
-            onClick={(): void => onChangeUnit("forever")}
-            className="text-xs"
-          >
-            Forever
-          </button>
-        </div>
+        {showPresets && (
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              data-testid="duration.preset_10m"
+              title="Set timer to 10 minutes"
+              onClick={(): void => {
+                onChangeAmount(10);
+                onChangeUnit("minutes");
+              }}
+              className="text-xs"
+            >
+              10 min
+            </button>
+            <button
+              type="button"
+              data-testid="duration.preset_1h"
+              title="Set timer to 1 hour"
+              onClick={(): void => {
+                onChangeAmount(1);
+                onChangeUnit("hours");
+              }}
+              className="text-xs"
+            >
+              1 hr
+            </button>
+            <button
+              type="button"
+              data-testid="duration.preset_forever"
+              title="Keep active until you turn it off"
+              onClick={(): void => onChangeUnit("forever")}
+              className="text-xs"
+            >
+              Forever
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

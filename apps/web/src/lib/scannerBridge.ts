@@ -161,7 +161,7 @@ class BrowserWorkerBridge implements RuntimeBridge {
   public scanBytes(name: string, bytes: Uint8Array, config?: ScanToolConfig): Promise<ScanReport> {
     const copy = new Uint8Array(bytes);
     return this.callWorker<ScanReport>(
-      { op: "scan_bytes", name, bytes: copy, config: config || defaultScanToolConfig("medium") },
+      { op: "scan_bytes", name, bytes: copy, config: config || defaultScanToolConfig("deep") },
       [copy.buffer],
     );
   }
@@ -171,7 +171,7 @@ class BrowserWorkerBridge implements RuntimeBridge {
       op: "scan_large_file",
       name: file.name,
       file,
-      config: config || defaultScanToolConfig("medium"),
+      config: config || defaultScanToolConfig("deep"),
     });
   }
 
@@ -192,7 +192,7 @@ class BrowserWorkerBridge implements RuntimeBridge {
       op: "scan_tree",
       rootName,
       entries,
-      config: config || defaultScanToolConfig("medium"),
+      config: config || defaultScanToolConfig("deep"),
     });
   }
 

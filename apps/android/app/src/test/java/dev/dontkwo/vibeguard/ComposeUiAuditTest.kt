@@ -24,6 +24,7 @@ class ComposeUiAuditTest {
         var pickCount = 0
         var applyCount = 0
         var stopCount = 0
+        var scanAppCount = 0
         val openedUrls = mutableListOf<String>()
         val blocked = mutableStateListOf<String>()
         val sampleAudits = listOf(
@@ -33,6 +34,8 @@ class ComposeUiAuditTest {
                 highRiskPermissions = listOf("android.permission.SYSTEM_ALERT_WINDOW"),
                 signerSha256 = "abcd1234abcd1234",
                 signerChanged = false,
+                isSystemApp = false,
+                apkPath = "/data/app/sample.apk",
             ),
         )
 
@@ -42,6 +45,7 @@ class ComposeUiAuditTest {
                 audits = sampleAudits,
                 blockedPackages = blocked,
                 onPickApk = { pickCount += 1 },
+                onScanInstalledApp = { scanAppCount += 1 },
                 onToggleBlock = { pkg ->
                     if (blocked.contains(pkg)) blocked.remove(pkg) else blocked.add(pkg)
                 },
@@ -51,6 +55,7 @@ class ComposeUiAuditTest {
             )
         }
 
+        composeRule.onNodeWithTag("info.toggle").performClick()
         composeRule.onNodeWithTag("theme.toggle").performClick()
         composeRule.onNodeWithTag("scan.pick_apk").performClick()
         assertEquals(1, pickCount)
@@ -59,6 +64,9 @@ class ComposeUiAuditTest {
         assertEquals(listOf("https://example.com"), openedUrls)
 
         composeRule.onNodeWithTag("nav.audit").performClick()
+        composeRule.onNodeWithTag("audit.scan_one").performClick()
+        assertEquals(1, scanAppCount)
+        composeRule.onNodeWithTag("audit.tier_toggle").performClick()
         composeRule.onNodeWithTag("audit.inspect").performClick()
         composeRule.onNodeWithText("com.example.sample", substring = true).assertIsDisplayed()
 

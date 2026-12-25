@@ -1,12 +1,26 @@
 import React, { useMemo, useState } from "react";
 import { FolderSearch, Lock, Play, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
 import { SANDBOX_STRENGTH_LABELS, UI_STRINGS } from "../strings";
-import type { InstalledAppCandidate, SandboxAppRule, SandboxInfo } from "../types";
-import { RubberBandScroll, WheelSafeNumberInput, useConfirmPulse } from "./MotionPrimitives";
+import type {
+  AppDiscoveryTier,
+  InstalledAppCandidate,
+  SandboxAppRule,
+  SandboxInfo,
+} from "../types";
+import { AppTierSelect } from "./AppTierSelect";
+import {
+  InfoGuideButton,
+  RubberBandScroll,
+  WheelSafeNumberInput,
+  useConfirmPulse,
+} from "./MotionPrimitives";
 
 export function SandboxPanel({
   sandboxInfo,
   installedApps,
+  appTier,
+  tierCounts,
+  onChangeAppTier,
   sandboxApps,
   sandboxExe,
   onChangeExe,
@@ -42,6 +56,9 @@ export function SandboxPanel({
 }: {
   sandboxInfo: SandboxInfo | null;
   installedApps: InstalledAppCandidate[];
+  appTier: AppDiscoveryTier;
+  tierCounts: Record<AppDiscoveryTier, number>;
+  onChangeAppTier: (next: AppDiscoveryTier) => void;
   sandboxApps: SandboxAppRule[];
   sandboxExe: string;
   onChangeExe: (val: string) => void;
@@ -159,7 +176,7 @@ export function SandboxPanel({
       onChangeAllowChild(false);
       onChangeAllowDevices(false);
       onChangeMemoryMb(512);
-      onChangeTimeLimitSecs(300);
+      onChangeTimeLimitSecs(0);
     } else if (preset === "build_repo") {
       onChangeAllowNet(false);
       onChangeAllowCameraMic(false);
@@ -181,9 +198,7 @@ export function SandboxPanel({
 
   return (
     <div className="space-y-6">
-      <p className="m-0 text-sm text-[var(--ui-muted)] ui-selectable-text">
-        {UI_STRINGS.pageGuides.sandbox}
-      </p>
+      <InfoGuideButton guide={UI_STRINGS.pageGuides.sandbox} id="sandbox.info_toggle" />
 
       <div className="rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-4 space-y-1.5">
         <div className="flex items-center gap-2 text-sm">
@@ -202,9 +217,17 @@ export function SandboxPanel({
         className={`${pulseProps.className} rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-5 space-y-5`}
       >
         <div className="space-y-2">
-          <strong className="text-sm font-semibold">
-            Step 1: Pick One or Many Programs to Put Inside This Sandbox ({installedApps.length} discovered)
-          </strong>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong className="text-sm font-semibold">
+              Step 1: Pick One or Many Programs to Put Inside This Sandbox ({installedApps.length} shown)
+            </strong>
+            <AppTierSelect
+              tier={appTier}
+              counts={tierCounts}
+              onChangeTier={onChangeAppTier}
+              id="sandbox.tier_select"
+            />
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative min-w-52 flex-1">
               <Search
@@ -217,6 +240,7 @@ export function SandboxPanel({
                 type="search"
                 value={appSearch}
                 aria-label="Search installed programs to sandbox"
+                title={UI_STRINGS.tooltips.sandboxAppSearch}
                 placeholder="Search installed programs..."
                 onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setAppSearch(ev.target.value)}
                 className="vg-search-input w-full"
@@ -247,6 +271,7 @@ export function SandboxPanel({
                     data-testid="sandbox.program_checkbox"
                     checked={checked}
                     aria-label={`Add ${app.name} to sandbox rule`}
+                    title={`Include or exclude ${app.name} from this sandbox group`}
                     onChange={(): void => toggleOneApp(app.executable_path)}
                     className="h-5 w-5 shrink-0"
                   />
@@ -266,6 +291,7 @@ export function SandboxPanel({
               id="sandbox.exe_input"
               data-testid="sandbox.exe_input"
               aria-label="Or enter a program executable path"
+              title={UI_STRINGS.tooltips.sandboxExeInput}
               placeholder="Or paste/browse any .exe file path..."
               value={sandboxExe}
               onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeExe(ev.target.value)}
@@ -295,6 +321,7 @@ export function SandboxPanel({
               <input
                 id="sandbox.app_name"
                 data-testid="sandbox.app_name"
+                title={UI_STRINGS.tooltips.sandboxRuleName}
                 placeholder="Example: Downloaded Tools or Test Apps"
                 value={sandboxGroupName}
                 onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
@@ -314,11 +341,12 @@ export function SandboxPanel({
               <select
                 id="sandbox.preset_select"
                 data-testid="sandbox.preset_select"
+                title={UI_STRINGS.tooltips.sandboxPresetSelect}
                 value={sandboxPreset}
                 onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void => applyPreset(ev.target.value)}
                 className="w-full"
               >
-                <option value="strict_offline">Strict Safe Mode (No Internet, 5 min, 512 MB)</option>
+                <option value="strict_offline">Strict Safe Mode (No Internet, No timer, 512 MB)</option>
                 <option value="build_repo">Developer / Build Mode (Allows tools, 15 min, 2 GB)</option>
                 <option value="browser_document">Browser / Document Viewer (Allows Internet, 30 min)</option>
               </select>
@@ -333,6 +361,7 @@ export function SandboxPanel({
               <WheelSafeNumberInput
                 id="sandbox.time_limit"
                 ariaLabel="Auto-close time limit in seconds"
+                tooltip={UI_STRINGS.tooltips.sandboxTimeLimit}
                 value={timeLimitSecs}
                 min={0}
                 max={86400}
@@ -340,7 +369,7 @@ export function SandboxPanel({
                 onChange={onChangeTimeLimitSecs}
               />
               <div className="text-xs text-[var(--ui-muted)]">
-                Automatically closes the program when time runs out (e.g. 300 = 5 minutes; set 0 for no timer).
+                Closes the program automatically when time runs out (0 = no time limit, stays open).
               </div>
             </div>
 
@@ -351,6 +380,7 @@ export function SandboxPanel({
               <WheelSafeNumberInput
                 id="sandbox.memory_limit"
                 ariaLabel="Memory limit in megabytes"
+                tooltip={UI_STRINGS.tooltips.sandboxMemoryLimit}
                 value={memoryMb}
                 min={64}
                 max={32768}
@@ -374,11 +404,15 @@ export function SandboxPanel({
               </div>
             </div>
 
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+            <label
+              className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3"
+              title={UI_STRINGS.tooltips.sandboxAllowNet}
+            >
               <input
                 id="sandbox.allow_net"
                 data-testid="sandbox.allow_net"
                 type="checkbox"
+                title={UI_STRINGS.tooltips.sandboxAllowNet}
                 checked={allowNet}
                 onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeAllowNet(ev.target.checked)}
                 className="mt-0.5 h-5 w-5 shrink-0"
@@ -391,11 +425,15 @@ export function SandboxPanel({
               </div>
             </label>
 
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+            <label
+              className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3"
+              title={UI_STRINGS.tooltips.sandboxAllowChild}
+            >
               <input
                 id="sandbox.allow_child"
                 data-testid="sandbox.allow_child"
                 type="checkbox"
+                title={UI_STRINGS.tooltips.sandboxAllowChild}
                 checked={allowChild}
                 onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeAllowChild(ev.target.checked)}
                 className="mt-0.5 h-5 w-5 shrink-0"
@@ -408,11 +446,15 @@ export function SandboxPanel({
               </div>
             </label>
 
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+            <label
+              className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3"
+              title={UI_STRINGS.tooltips.sandboxAllowClipboard}
+            >
               <input
                 id="sandbox.allow_clipboard"
                 data-testid="sandbox.allow_clipboard"
                 type="checkbox"
+                title={UI_STRINGS.tooltips.sandboxAllowClipboard}
                 checked={allowClipboard}
                 onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
                   onChangeAllowClipboard(ev.target.checked)
@@ -427,11 +469,15 @@ export function SandboxPanel({
               </div>
             </label>
 
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+            <label
+              className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3"
+              title={UI_STRINGS.tooltips.sandboxAllowCameraMic}
+            >
               <input
                 id="sandbox.allow_camera_mic"
                 data-testid="sandbox.allow_camera_mic"
                 type="checkbox"
+                title={UI_STRINGS.tooltips.sandboxAllowCameraMic}
                 checked={allowCameraMic}
                 onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
                   onChangeAllowCameraMic(ev.target.checked)
@@ -446,11 +492,15 @@ export function SandboxPanel({
               </div>
             </label>
 
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+            <label
+              className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3"
+              title={UI_STRINGS.tooltips.sandboxAllowDevices}
+            >
               <input
                 id="sandbox.allow_devices"
                 data-testid="sandbox.allow_devices"
                 type="checkbox"
+                title={UI_STRINGS.tooltips.sandboxAllowDevices}
                 checked={allowDevices}
                 onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
                   onChangeAllowDevices(ev.target.checked)
@@ -473,6 +523,7 @@ export function SandboxPanel({
             <input
               id="sandbox.shared_folder"
               data-testid="sandbox.shared_folder"
+              title={UI_STRINGS.tooltips.sandboxSharedFolder}
               placeholder="Optional folder path (e.g. SandboxWork)"
               value={sharedFolder}
               onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
@@ -486,11 +537,15 @@ export function SandboxPanel({
         <div className="space-y-3 border-t border-[var(--ui-border)] pt-4">
           <strong className="text-sm font-semibold">Step 3: How Should This Sandbox Run?</strong>
           <div className="grid gap-2.5 sm:grid-cols-2 text-xs">
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+            <label
+              className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3"
+              title={UI_STRINGS.tooltips.sandboxTryIfeo}
+            >
               <input
                 id="sandbox.try_ifeo"
                 data-testid="sandbox.try_ifeo"
                 type="checkbox"
+                title={UI_STRINGS.tooltips.sandboxTryIfeo}
                 checked={tryIfeo}
                 onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeTryIfeo(ev.target.checked)}
                 className="mt-0.5 h-5 w-5 shrink-0"
@@ -503,11 +558,15 @@ export function SandboxPanel({
               </div>
             </label>
 
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3">
+            <label
+              className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--ui-border)] p-3"
+              title={UI_STRINGS.tooltips.sandboxCreateShortcut}
+            >
               <input
                 id="sandbox.create_shortcut"
                 data-testid="sandbox.create_shortcut"
                 type="checkbox"
+                title={UI_STRINGS.tooltips.sandboxCreateShortcut}
                 checked={createShortcut}
                 onChange={(ev: React.ChangeEvent<HTMLInputElement>): void =>
                   onChangeCreateShortcut(ev.target.checked)

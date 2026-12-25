@@ -161,6 +161,15 @@ fn resolve_saved_vt_key(api_key: Option<String>) -> Option<String> {
             open_policy_store()
                 .ok()
                 .and_then(|s| s.get_setting("vt_api_key").ok().flatten())
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+        })
+        .or_else(|| {
+            std::env::var("VIBEGUARD_VT_API_KEY")
+                .or_else(|_| std::env::var("VT_API_KEY"))
+                .ok()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
         })
 }
 

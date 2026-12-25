@@ -52,6 +52,7 @@ pub struct InstalledAppCandidate {
     pub executable_path: String,
     pub source: String,
     pub resolved_via: Option<String>,
+    pub tier: String,
 }
 
 /// Sandbox policy parameters configurable per launch or preset.
@@ -82,7 +83,7 @@ impl SandboxPolicy {
                 allow_devices: false,
                 allow_admin: false,
                 memory_limit_mb: 512,
-                time_limit_secs: Some(300),
+                time_limit_secs: None,
                 shared_folder: None,
             },
             SandboxPreset::BuildRepo => Self {
@@ -684,13 +685,31 @@ pub fn pick_executable_file() -> Option<String> {
     }
 }
 
-/// Discovers installed desktop applications from Start Menu shortcuts, binaries, Uninstall keys, and app folders.
+/// Discovers installed desktop applications tagged by tier (`user_apps`, `desktop_apps`, `system_all`).
 pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     const MAX_CANDIDATES: usize = 1200;
 
-    let mut push_candidate = |name: String, raw_path: &Path, source: &str, resolved_via: Option<String>| {
+    let is_utility_or_system = |lower_exe: &str, stem: &str| -> bool {
+        lower_exe.contains("\\windows\\")
+            || lower_exe.contains("/windows/")
+            || lower_exe.contains("\\winsxs\\")
+            || stem.contains("crashpad")
+            || stem.contains("createdump")
+            || stem.contains("updater")
+            || stem.ends_with("helper")
+            || stem.contains("elevate")
+            || stem.contains("webview2")
+            || stem.contains("conhost")
+            || stem.contains("redist")
+    };
+
+    let mut push_candidate = |name: String,
+                              raw_path: &Path,
+                              source: &str,
+                              resolved_via: Option<String>,
+                              default_tier: &str| {
         if out.len() >= MAX_CANDIDATES {
             return;
         }
@@ -710,10 +729,15 @@ pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
         if file_stem_lower.contains("unins")
             || file_stem_lower.starts_with("setup")
             || file_stem_lower == "vc_redist"
-            || !seen.insert(lower_exe)
+            || !seen.insert(lower_exe.clone())
         {
             return;
         }
+        let tier = if is_utility_or_system(&lower_exe, &file_stem_lower) {
+            "system_all".to_string()
+        } else {
+            default_tier.to_string()
+        };
         let clean_name = if name.trim().is_empty() {
             target_path
                 .file_stem()
@@ -727,12 +751,19 @@ pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
             executable_path: exe_str,
             source: source.to_string(),
             resolved_via,
+            tier,
         });
     };
 
     #[cfg(target_os = "windows")]
     {
-        // 1. Start Menu shortcuts (.lnk -> target .exe)
+        // 1. Windows Installed Apps (Uninstall registry DisplayName/DisplayIcon -> matches Programs & Features)
+        for (app_name, exe_path) in collect_windows_uninstall_exes() {
+            let p = PathBuf::from(&exe_path);
+            push_candidate(app_name, &p, "Installed Registry", None, "user_apps");
+        }
+
+        // 2. Start Menu shortcuts (.lnk -> target .exe)
         let mut start_menu_roots = Vec::new();
         if let Some(pd) = std::env::var_os("ProgramData") {
             start_menu_roots.push((
@@ -756,11 +787,11 @@ pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
         }
         for (root, src) in start_menu_roots {
             collect_shortcuts_and_exes(&root, 3, &mut |name, path, via| {
-                push_candidate(name, path, src, via);
+                push_candidate(name, path, src, via, "user_apps");
             });
         }
 
-        // 2. Installed system and user app directories (depth 3 to catch vendor/bin executables)
+        // 3. Installed system and user app directories (desktop_apps tier; helpers become system_all)
         let mut scan_roots = Vec::new();
         for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
             if let Some(dir) = std::env::var_os(env_key) {
@@ -772,28 +803,22 @@ pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
         }
         for (root, source) in scan_roots {
             collect_shortcuts_and_exes(&root, 3, &mut |name, path, via| {
-                push_candidate(name, path, &source, via);
+                push_candidate(name, path, &source, via, "desktop_apps");
             });
-        }
-
-        // 3. Windows Uninstall registry keys (DisplayIcon -> main .exe)
-        for (app_name, exe_path) in collect_windows_uninstall_exes() {
-            let p = PathBuf::from(&exe_path);
-            push_candidate(app_name, &p, "Installed Registry", None);
         }
     }
 
     #[cfg(target_os = "linux")]
     {
         let mut dirs = vec![
-            (PathBuf::from("/usr/share/applications"), "System Desktop"),
-            (PathBuf::from("/var/lib/snapd/desktop/applications"), "Snap"),
-            (PathBuf::from("/var/lib/flatpak/exports/share/applications"), "Flatpak"),
+            (PathBuf::from("/usr/share/applications"), "System Desktop", "desktop_apps"),
+            (PathBuf::from("/var/lib/snapd/desktop/applications"), "Snap", "user_apps"),
+            (PathBuf::from("/var/lib/flatpak/exports/share/applications"), "Flatpak", "user_apps"),
         ];
         if let Some(home) = std::env::var_os("HOME") {
-            dirs.push((PathBuf::from(home).join(".local/share/applications"), "User Desktop"));
+            dirs.push((PathBuf::from(home).join(".local/share/applications"), "User Desktop", "user_apps"));
         }
-        for (dir, source) in dirs {
+        for (dir, source, tier) in dirs {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 continue;
             };
@@ -815,7 +840,7 @@ pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or_else(|| "App".to_string())
                     });
-                    push_candidate(label, &path, source, Some(path.to_string_lossy().into_owned()));
+                    push_candidate(label, &path, source, Some(path.to_string_lossy().into_owned()), tier);
                 }
             }
         }
@@ -824,13 +849,13 @@ pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
     #[cfg(target_os = "macos")]
     {
         let mut app_roots = vec![
-            (PathBuf::from("/Applications"), "/Applications"),
-            (PathBuf::from("/System/Applications"), "/System/Applications"),
+            (PathBuf::from("/Applications"), "/Applications", "user_apps"),
+            (PathBuf::from("/System/Applications"), "/System/Applications", "system_all"),
         ];
         if let Some(home) = std::env::var_os("HOME") {
-            app_roots.push((PathBuf::from(home).join("Applications"), "~/Applications"));
+            app_roots.push((PathBuf::from(home).join("Applications"), "~/Applications", "user_apps"));
         }
-        for (root, source) in app_roots {
+        for (root, source, tier) in app_roots {
             if let Ok(entries) = std::fs::read_dir(root) {
                 for entry in entries.flatten().take(120) {
                     let path = entry.path();
@@ -839,7 +864,7 @@ pub fn discover_installed_apps() -> Vec<InstalledAppCandidate> {
                             .file_stem()
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_else(|| "App".to_string());
-                        push_candidate(name, &path, source, Some(path.to_string_lossy().into_owned()));
+                        push_candidate(name, &path, source, Some(path.to_string_lossy().into_owned()), tier);
                     }
                 }
             }
@@ -861,6 +886,7 @@ $paths = @(
 )
 $rows = @()
 foreach ($item in (Get-ItemProperty $paths)) {
+  if ($item.SystemComponent -eq 1 -or $item.ReleaseType) { continue }
   $name = [string]$item.DisplayName
   $icon = [string]$item.DisplayIcon
   if (-not $name -or -not $icon) { continue }

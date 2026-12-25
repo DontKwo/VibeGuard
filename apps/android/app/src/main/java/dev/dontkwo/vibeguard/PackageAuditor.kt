@@ -1,6 +1,7 @@
 package dev.dontkwo.vibeguard
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
@@ -12,6 +13,8 @@ data class InstalledAppAudit(
     val highRiskPermissions: List<String>,
     val signerSha256: String,
     val signerChanged: Boolean,
+    val isSystemApp: Boolean = false,
+    val apkPath: String? = null,
 )
 
 object PackageAuditor {
@@ -36,6 +39,28 @@ object PackageAuditor {
         return !previousSha256.equals(currentSha256, ignoreCase = true)
     }
 
+    fun loadBaselineSigners(context: Context): Map<String, String> {
+        val prefs = context.getSharedPreferences("vibeguard_signers", Context.MODE_PRIVATE)
+        val out = mutableMapOf<String, String>()
+        for ((k, v) in prefs.all) {
+            if (v is String && v.isNotBlank()) {
+                out[k] = v
+            }
+        }
+        return out
+    }
+
+    fun saveMissingSigners(context: Context, audits: List<InstalledAppAudit>) {
+        val prefs = context.getSharedPreferences("vibeguard_signers", Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        for (audit in audits) {
+            if (audit.signerSha256.isNotBlank() && !prefs.contains(audit.packageName)) {
+                editor.putString(audit.packageName, audit.signerSha256)
+            }
+        }
+        editor.apply()
+    }
+
     fun auditInstalledPackages(
         context: Context,
         baselineSigners: Map<String, String>,
@@ -53,13 +78,18 @@ object PackageAuditor {
             val perms = info.requestedPermissions?.toList().orEmpty()
             val risky = classifyPermissions(perms)
             val signer = extractSignerSha256(info)
-            val label = info.applicationInfo?.loadLabel(pm)?.toString() ?: info.packageName
+            val appInfo = info.applicationInfo
+            val label = appInfo?.loadLabel(pm)?.toString() ?: info.packageName
+            val flagsVal = appInfo?.flags ?: 0
+            val isSys = (flagsVal and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
             InstalledAppAudit(
                 packageName = info.packageName,
                 label = label,
                 highRiskPermissions = risky,
                 signerSha256 = signer,
                 signerChanged = hasSignerChanged(baselineSigners[info.packageName], signer),
+                isSystemApp = isSys,
+                apkPath = appInfo?.sourceDir,
             )
         }
     }

@@ -27,6 +27,11 @@
     "icon": [
       "../../assets/icon.png",
       "../../assets/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "both"
+      }
+    }
   }
 }

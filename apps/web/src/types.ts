@@ -198,11 +198,14 @@ export interface VirusTotalReview {
   instructions: string;
 }
 
+export type AppDiscoveryTier = "user_apps" | "desktop_apps" | "system_all";
+
 export interface InstalledAppCandidate {
   name: string;
   executable_path: string;
   source: string;
   resolved_via: string | null;
+  tier?: AppDiscoveryTier;
 }
 
 export interface SandboxAppRule {

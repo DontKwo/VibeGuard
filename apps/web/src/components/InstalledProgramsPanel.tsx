@@ -12,8 +12,16 @@ import {
 } from "lucide-react";
 import { buildVirusTotalFileUrl } from "../lib/virustotal";
 import { UI_STRINGS } from "../strings";
-import type { InstalledAppCandidate, ScanReport, SeverityKind, VerdictKind, VirusTotalReview } from "../types";
-import { ExpandMorph } from "./MotionPrimitives";
+import type {
+  AppDiscoveryTier,
+  InstalledAppCandidate,
+  ScanReport,
+  SeverityKind,
+  VerdictKind,
+  VirusTotalReview,
+} from "../types";
+import { AppTierSelect } from "./AppTierSelect";
+import { ExpandMorph, InfoGuideButton } from "./MotionPrimitives";
 
 export type ProgramTierKey = VerdictKind | "unscanned";
 
@@ -97,6 +105,9 @@ export function sortProgramsBySeverity(
 
 export function InstalledProgramsPanel({
   installedApps,
+  appTier,
+  tierCounts,
+  onChangeAppTier,
   resultsByPath,
   vtResultsByPath,
   scanningPath,
@@ -111,6 +122,9 @@ export function InstalledProgramsPanel({
   onBlockNetwork,
 }: {
   installedApps: InstalledAppCandidate[];
+  appTier: AppDiscoveryTier;
+  tierCounts: Record<AppDiscoveryTier, number>;
+  onChangeAppTier: (next: AppDiscoveryTier) => void;
   resultsByPath: Record<string, ScanReport>;
   vtResultsByPath: Record<string, VirusTotalReview>;
   scanningPath: string | null;
@@ -127,7 +141,7 @@ export function InstalledProgramsPanel({
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [tierFilter, setTierFilter] = useState<"all" | "threats" | "clean" | "unscanned">("all");
   const [groupedView, setGroupedView] = useState<boolean>(true);
-  const [useVirusTotal, setUseVirusTotal] = useState<boolean>(false);
+  const [useVirusTotal, setUseVirusTotal] = useState<boolean>(true);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
   const [expandedGroups, setExpandedGroups] = useState<Record<ProgramTierKey, boolean>>({
@@ -232,6 +246,7 @@ export function InstalledProgramsPanel({
                 data-testid="programs.select_item"
                 checked={selectedPaths.has(app.executable_path)}
                 aria-label={`Select ${app.name}`}
+                title={`Select ${app.name} for batch scanning`}
                 onChange={(): void => toggleOne(app.executable_path)}
               />
             </label>
@@ -379,9 +394,15 @@ export function InstalledProgramsPanel({
 
   return (
     <div className="space-y-4" data-testid="programs.panel">
-      <p className="m-0 text-sm text-[var(--ui-muted)] ui-selectable-text">
-        {UI_STRINGS.pageGuides.checkPrograms}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <InfoGuideButton guide={UI_STRINGS.pageGuides.checkPrograms} id="programs.info_toggle" />
+        <AppTierSelect
+          tier={appTier}
+          counts={tierCounts}
+          onChangeTier={onChangeAppTier}
+          id="programs.tier_select"
+        />
+      </div>
 
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="rounded-lg px-2.5 py-1 font-semibold" style={tierBadgeStyle("known_malicious")}>
@@ -413,6 +434,7 @@ export function InstalledProgramsPanel({
             type="search"
             value={searchQuery}
             aria-label="Filter installed programs"
+            title={UI_STRINGS.tooltips.programsSearch}
             placeholder="Search programs by name or location..."
             onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setSearchQuery(ev.target.value)}
             className="vg-search-input w-full"
@@ -422,6 +444,7 @@ export function InstalledProgramsPanel({
           id="programs.filter"
           data-testid="programs.filter"
           aria-label="Filter by verdict"
+          title={UI_STRINGS.tooltips.programsFilter}
           value={tierFilter}
           onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void =>
             setTierFilter(ev.target.value as "all" | "threats" | "clean" | "unscanned")
@@ -493,6 +516,7 @@ export function InstalledProgramsPanel({
             id="programs.use_vt"
             data-testid="programs.use_vt"
             type="checkbox"
+            title={UI_STRINGS.tooltips.programsVtToggle}
             checked={useVirusTotal}
             onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setUseVirusTotal(ev.target.checked)}
             className="h-5 w-5"

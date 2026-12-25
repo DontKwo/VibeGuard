@@ -202,7 +202,7 @@ fn default_true() -> bool {
 
 impl Default for ScanToolConfig {
     fn default() -> Self {
-        Self::from_depth(ScanDepth::Medium)
+        Self::from_depth(ScanDepth::Deep)
     }
 }
 

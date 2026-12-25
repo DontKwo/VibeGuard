@@ -8,17 +8,17 @@ Install and launch VibeGuard on your computer without Rust, Node.js, or develope
 
 ### Windows
 
-1. Download `VibeGuard-Windows.exe` from [Latest Releases](https://github.com/DontKwo/VibeGuard/releases/latest).
-2. Double-click the downloaded `.exe` file to open VibeGuard.
+1. Download `VibeGuard-Windows-Setup.exe` from [Latest Releases](https://github.com/DontKwo/VibeGuard/releases/latest).
+2. Double-click the setup installer to install VibeGuard, register it in Windows Installed Apps / Programs & Features, and add Desktop + Start Menu shortcuts.
 3. If **Microsoft Defender SmartScreen** displays *"Windows protected your PC"*:
    - Click **More info**.
    - Confirm the file came from `DontKwo/VibeGuard`, then click **Run anyway** at your own discretion.
-4. Alternative unblock method: Right-click `VibeGuard-Windows.exe` -> **Properties** -> check **Unblock** near the bottom under Security -> click **Apply** and **OK** -> open the file normally.
+4. Alternative unblock method: Right-click `VibeGuard-Windows-Setup.exe` -> **Properties** -> check **Unblock** near the bottom under Security -> click **Apply** and **OK** -> run setup normally.
 
 ### macOS
 
-1. Download `VibeGuard-macOS.zip` from [Latest Releases](https://github.com/DontKwo/VibeGuard/releases/latest).
-2. Double-click the archive to unpack it and drag **`VibeGuard.app`** into your **Applications** folder.
+1. Download `VibeGuard-macOS.dmg` from [Latest Releases](https://github.com/DontKwo/VibeGuard/releases/latest).
+2. Double-click the `.dmg` disk image and drag **`VibeGuard.app`** into your **Applications** folder.
 3. On macOS Sonoma and Sequoia, approve an independently distributed app in **System Settings**:
    - Double-click `VibeGuard.app` once so macOS shows the blocked notice, then click **OK** (or **Done**).
    - Open **System Settings** -> **Privacy & Security** -> scroll to the **Security** section.
@@ -27,10 +27,8 @@ Install and launch VibeGuard on your computer without Rust, Node.js, or develope
 
 ### Linux
 
-1. Download `VibeGuard-Linux.tar.gz` from [Latest Releases](https://github.com/DontKwo/VibeGuard/releases/latest).
-2. Extract the archive in your file manager (or run `tar -xzf VibeGuard-Linux.tar.gz`).
-3. Make the extracted binary executable (right-click -> **Properties** -> **Permissions** -> allow executing as program, or run `chmod +x vibeguard`).
-4. Double-click `vibeguard` (or run `./install.sh` if included in the archive) to launch.
+1. Download `VibeGuard-Linux.deb` (Debian/Ubuntu) or `VibeGuard-Linux.tar.gz` from [Latest Releases](https://github.com/DontKwo/VibeGuard/releases/latest).
+2. Install the `.deb` package with `sudo apt install ./VibeGuard-Linux.deb` (or extract `VibeGuard-Linux.tar.gz` and run `chmod +x vibeguard && ./vibeguard`).
 
 ---
 
@@ -39,10 +37,10 @@ Install and launch VibeGuard on your computer without Rust, Node.js, or develope
 Builds are independently distributed without commercial signing certificates unless release signing keys are configured. Each release includes a `SHA256SUMS.txt` manifest.
 
 ### Windows
-Run `Get-FileHash .\VibeGuard-Windows.exe -Algorithm SHA256` in PowerShell and compare with `SHA256SUMS.txt`.
+Run `Get-FileHash .\VibeGuard-Windows-Setup.exe -Algorithm SHA256` in PowerShell and compare with `SHA256SUMS.txt`.
 
 ### macOS
-Run `shasum -a 256 VibeGuard-macOS.zip` in Terminal and compare with `SHA256SUMS.txt`.
+Run `shasum -a 256 VibeGuard-macOS.dmg` in Terminal and compare with `SHA256SUMS.txt`.
 
 ### Linux
 Run `sha256sum -c SHA256SUMS.txt --ignore-missing` in the download directory.
@@ -52,7 +50,7 @@ Run `sha256sum -c SHA256SUMS.txt --ignore-missing` in the download directory.
 ## Clean Uninstall
 
 ### Windows
-Run `vibeguardctl --recover` first to clear any active rules, then remove the VibeGuard folder from `%LOCALAPPDATA%\VibeGuard` and delete the executable or uninstall entry.
+Run `vibeguardctl --recover` first to clear any active rules, then uninstall **VibeGuard** normally from Windows **Installed Apps / Programs & Features** (or run the installed uninstaller).
 
 ### macOS
 Run `vibeguardctl --recover`, remove `/Applications/VibeGuard.app`, and delete `~/Library/Application Support/VibeGuard`.

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Info } from "lucide-react";
 
 export interface ConfirmPulseResult {
   pulsing: boolean;
@@ -245,6 +246,7 @@ export function WheelSafeNumberInput({
   min,
   max,
   step = "any",
+  tooltip,
 }: {
   value: number;
   onChange: (nextVal: number) => void;
@@ -253,6 +255,7 @@ export function WheelSafeNumberInput({
   min?: number;
   max?: number;
   step?: string | number;
+  tooltip?: string;
 }): React.ReactElement {
   return (
     <input
@@ -260,6 +263,7 @@ export function WheelSafeNumberInput({
       data-testid="numeric.input"
       type="number"
       aria-label={ariaLabel}
+      title={tooltip || ariaLabel}
       value={value}
       min={min}
       max={max}
@@ -272,5 +276,39 @@ export function WheelSafeNumberInput({
         }
       }}
     />
+  );
+}
+
+export function InfoGuideButton({
+  guide,
+  id,
+  label = "How it works",
+}: {
+  guide: string;
+  id?: string;
+  label?: string;
+}): React.ReactElement {
+  const [open, setOpen] = useState<boolean>(false);
+
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        id={id || "page.info_toggle"}
+        data-testid="page.info_toggle"
+        aria-expanded={open}
+        data-frequency="frequent"
+        title="Show or hide step-by-step help for this screen"
+        onClick={(): void => setOpen((prev) => !prev)}
+      >
+        <Info className="h-4 w-4 shrink-0 text-[var(--ui-accent)]" aria-hidden="true" />
+        <span>{open ? "Hide Help" : label}</span>
+      </button>
+      <ExpandMorph open={open}>
+        <p className="m-0 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-3 text-sm text-[var(--ui-muted)] ui-selectable-text">
+          {guide}
+        </p>
+      </ExpandMorph>
+    </div>
   );
 }

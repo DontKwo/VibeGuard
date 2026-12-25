@@ -14,9 +14,10 @@ import {
   Unlock,
 } from "lucide-react";
 import { UI_STRINGS } from "../strings";
-import type { InstalledAppCandidate, SystemFirewallRule } from "../types";
+import type { AppDiscoveryTier, InstalledAppCandidate, SystemFirewallRule } from "../types";
+import { AppTierSelect } from "./AppTierSelect";
 import { DurationPicker, toDurationSeconds, type DurationUnit } from "./DurationPicker";
-import { RubberBandScroll } from "./MotionPrimitives";
+import { InfoGuideButton, RubberBandScroll } from "./MotionPrimitives";
 
 export function NetworkFirewallPanel({
   appPath,
@@ -24,6 +25,9 @@ export function NetworkFirewallPanel({
   medium,
   onChangeMedium,
   installedApps,
+  appTier,
+  tierCounts,
+  onChangeAppTier,
   rules,
   sessionUnlocked,
   onUnlockSession,
@@ -43,6 +47,9 @@ export function NetworkFirewallPanel({
   medium: string;
   onChangeMedium: (val: string) => void;
   installedApps: InstalledAppCandidate[];
+  appTier: AppDiscoveryTier;
+  tierCounts: Record<AppDiscoveryTier, number>;
+  onChangeAppTier: (next: AppDiscoveryTier) => void;
   rules: SystemFirewallRule[];
   sessionUnlocked: boolean;
   onUnlockSession: () => Promise<void>;
@@ -181,21 +188,27 @@ export function NetworkFirewallPanel({
 
   return (
     <div className="space-y-6">
-      <p className="m-0 text-sm text-[var(--ui-muted)] ui-selectable-text">
-        {UI_STRINGS.pageGuides.network}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <InfoGuideButton guide={UI_STRINGS.pageGuides.network} id="net.info_toggle" />
+      </div>
 
       <div className="rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <strong className="text-sm font-semibold">
-              1. Pick One or Many Programs ({installedApps.length} discovered)
+              1. Pick One or Many Programs ({installedApps.length} shown)
             </strong>
             <div className="text-xs text-[var(--ui-muted)]">
               Check as many programs as you like, or pick a file below.
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <AppTierSelect
+              tier={appTier}
+              counts={tierCounts}
+              onChangeTier={onChangeAppTier}
+              id="net.tier_select"
+            />
             {!sessionUnlocked && (
               <button
                 type="button"
@@ -245,6 +258,7 @@ export function NetworkFirewallPanel({
               type="search"
               value={appSearch}
               aria-label="Search installed programs"
+              title={UI_STRINGS.tooltips.netSearchApps}
               placeholder="Search installed programs (e.g. chrome, discord, steam)..."
               onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setAppSearch(ev.target.value)}
               className="vg-search-input w-full"
@@ -280,6 +294,7 @@ export function NetworkFirewallPanel({
                     data-testid="net.program_checkbox"
                     checked={checked}
                     aria-label={`Select ${app.name}`}
+                    title={`Select or unselect ${app.name} for internet blocking/allowing`}
                     onChange={(): void => toggleOneProgram(app.executable_path)}
                     className="h-5 w-5 shrink-0"
                   />
@@ -301,6 +316,7 @@ export function NetworkFirewallPanel({
             data-testid="net.app_input"
             type="text"
             aria-label="Or enter program path manually"
+            title={UI_STRINGS.tooltips.netManualApp}
             placeholder="Or paste/browse a program file path..."
             value={appPath}
             onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => onChangeAppPath(ev.target.value)}
@@ -321,6 +337,7 @@ export function NetworkFirewallPanel({
             id="net.medium_select"
             data-testid="net.medium_select"
             aria-label="Network connection type"
+            title={UI_STRINGS.tooltips.netMediumSelect}
             value={medium}
             onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void => onChangeMedium(ev.target.value)}
           >
@@ -350,6 +367,7 @@ export function NetworkFirewallPanel({
             <select
               id="net.combined_admin"
               data-testid="net.combined_admin"
+              title={UI_STRINGS.tooltips.netCombinedAdmin}
               value={simultaneousAdmin}
               onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void =>
                 setSimultaneousAdmin(ev.target.value as "none" | "revoke" | "grant")
@@ -466,6 +484,7 @@ export function NetworkFirewallPanel({
               type="search"
               value={ruleSearch}
               aria-label="Filter active firewall rules"
+              title={UI_STRINGS.tooltips.netRuleSearch}
               placeholder="Search firewall rules by program name or path..."
               onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setRuleSearch(ev.target.value)}
               className="vg-search-input w-full"
@@ -475,6 +494,7 @@ export function NetworkFirewallPanel({
             id="net.rule_filter"
             data-testid="net.rule_filter"
             aria-label="Show rule type"
+            title={UI_STRINGS.tooltips.netRuleFilter}
             value={ruleFilter}
             onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void =>
               setRuleFilter(ev.target.value as "all" | "block" | "timed")
@@ -555,6 +575,7 @@ export function NetworkFirewallPanel({
                       data-testid="net.rule_checkbox"
                       checked={selectedRules.has(rule.rule_name)}
                       aria-label={`Select firewall rule ${rule.display_name || rule.rule_name}`}
+                      title={`Select rule ${rule.display_name || rule.rule_name} for batch enable, pause, or deletion`}
                       onChange={(): void => toggleOneRule(rule.rule_name)}
                     />
                   </label>

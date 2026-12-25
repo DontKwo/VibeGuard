@@ -137,8 +137,8 @@ window.__TAURI_INTERNALS__ = {
     if (cmd === "toggle_os_firewall_rule_ipc" || cmd === "batch_mutate_os_firewall_rules_ipc") return "Updated firewall rule(s).";
     if (cmd === "remove_os_firewall_rule_ipc") return "Removed firewall rule.";
     if (cmd === "get_sandbox_info_ipc") return { strength: "app_container_restricted", presets: [] };
-    if (cmd === "list_installed_apps_ipc") return [{ name: "ToolRunner", executable_path: "tools/tool-runner.exe", source: "Start Menu", resolved_via: "StartMenu/ToolRunner.lnk" }, { name: "SlowRunner", executable_path: "tools/slow-runner.exe", source: "ProgramFiles", resolved_via: null }];
-    if (cmd === "list_sandbox_apps_ipc") return [{ id: "app-1", group_name: "Untrusted Tools", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "strict_offline", allow_network: false, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, allow_devices: false, memory_limit_mb: 512, time_limit_secs: 300, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: true, enabled: true }];
+    if (cmd === "list_installed_apps_ipc") return [{ name: "ToolRunner", executable_path: "tools/tool-runner.exe", source: "Installed Registry", resolved_via: "StartMenu/ToolRunner.lnk", tier: "user_apps" }, { name: "SlowRunner", executable_path: "tools/slow-runner.exe", source: "ProgramFiles", resolved_via: null, tier: "desktop_apps" }, { name: "SysHelper", executable_path: "tools/syshelper.exe", source: "ProgramFiles", resolved_via: null, tier: "system_all" }];
+    if (cmd === "list_sandbox_apps_ipc") return [{ id: "app-1", group_name: "Untrusted Tools", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "strict_offline", allow_network: false, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, allow_devices: false, memory_limit_mb: 512, time_limit_secs: 0, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: true, enabled: true }];
     if (cmd === "save_sandbox_group_ipc") return "Saved sandbox rule 'Untrusted Tools' for 2 program(s).";
     if (cmd === "save_sandbox_app_ipc") return { rule: { id: "app-1", group_name: "Untrusted Tools", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "strict_offline", allow_network: false, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, allow_devices: false, memory_limit_mb: 512, time_limit_secs: 300, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: true, enabled: true }, status_note: "Wrapper created" };
     if (cmd === "get_vt_api_key_ipc") return null;
@@ -198,7 +198,6 @@ async function runWithPlaywright(chromium, outDir, hashes) {
   await recordClick(page, "dialog.close");
   await recordClick(page, "nav.admin");
   await recordClick(page, "nav.sandbox");
-  await recordClick(page, "nav.quarantine");
   await recordClick(page, "nav.check");
   await recordClick(page, "downloads.open");
   await recordClick(page, "dialog.close");
@@ -312,6 +311,8 @@ async function runWithCdp(chromePath, outDir, hashes) {
       pushInteraction(id, "keyboard", "enabled", Date.now() - t0);
     };
 
+    await clickId("page.info_toggle");
+    await clickId("page.info_toggle");
     await clickId("scan.omnibar_submit");
     await clickId("scan.depth_quick");
     await clickId("scan.depth_medium");
@@ -354,10 +355,10 @@ async function runWithCdp(chromePath, outDir, hashes) {
     fs.writeFileSync(path.join(outDir, "01_desktop_main.png"), Buffer.from(desktopDark.data, "base64"));
 
     await clickId("virustotal.check_btn");
-    await clickId("report.toggle_details");
     await clickId("more.toggle");
     await typeId("vt.api_key_input", "demo-vt-key");
     await clickId("vt.save_key_btn");
+    await clickId("report.toggle_details");
     await clickId("report.copy_sha256");
     await clickId("report.export_json");
     await clickId("report.export_md");
@@ -389,7 +390,6 @@ async function runWithCdp(chromePath, outDir, hashes) {
       "dialog.close",
       "nav.admin",
       "nav.sandbox",
-      "nav.quarantine",
       "nav.check",
       "downloads.open",
     ]) {
@@ -422,13 +422,13 @@ async function runWithCdp(chromePath, outDir, hashes) {
       if (document.documentElement.scrollWidth > window.innerWidth + 1) {
         issues.push("horizontal_overflow");
       }
-      document.querySelectorAll("button, a.ui-btn").forEach((el) => {
+      document.querySelectorAll("button, a.ui-btn, input:not(.ui-file-input), select").forEach((el) => {
         const style = window.getComputedStyle(el);
         if (style.display === "none") return;
         const rect = el.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) return;
         if (!el.getAttribute("title") || !el.getAttribute("title").trim()) {
-          issues.push("missing_tooltip:" + (el.getAttribute("data-testid") || el.textContent));
+          issues.push("missing_tooltip:" + (el.getAttribute("data-testid") || el.tagName));
         }
       });
       document.querySelectorAll("button, a, input:not(.ui-file-input):not([type='checkbox'])").forEach((el) => {
@@ -486,11 +486,13 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await clickId("nav.check");
     await clickId("report.block_net_btn");
     await clickId("nav.check");
-    await clickId("report.quarantine_btn");
-    await clickId("confirm.proceed");
 
     await clickId("check.mode_programs");
     await new Promise((resolve) => setTimeout(resolve, 200));
+    await clickId("page.info_toggle");
+    await clickId("page.info_toggle");
+    await typeId("app.tier_select", "system_all");
+    await typeId("app.tier_select", "user_apps");
     const searchPadOk = await cdp.evalJs(`(() => {
       const inp = document.querySelector('.vg-search-input');
       if (!inp) return true;
@@ -530,6 +532,9 @@ async function runWithCdp(chromePath, outDir, hashes) {
 
     await clickId("nav.network");
     await new Promise((resolve) => setTimeout(resolve, 150));
+    await clickId("page.info_toggle");
+    await clickId("page.info_toggle");
+    await typeId("app.tier_select", "desktop_apps");
     await clickId("net.unlock_session");
     await typeId("net.program_search", "Tool");
     await clickId("net.select_all_apps");
@@ -566,6 +571,9 @@ async function runWithCdp(chromePath, outDir, hashes) {
 
     await clickId("nav.admin");
     await new Promise((resolve) => setTimeout(resolve, 200));
+    await clickId("page.info_toggle");
+    await clickId("page.info_toggle");
+    await typeId("app.tier_select", "user_apps");
     await clickId("admin.lock_session");
     await clickId("sidebar.unlock_admin");
     await clickId("admin.lock_session");
@@ -595,6 +603,9 @@ async function runWithCdp(chromePath, outDir, hashes) {
 
     await clickId("nav.sandbox");
     await new Promise((resolve) => setTimeout(resolve, 200));
+    await clickId("page.info_toggle");
+    await clickId("page.info_toggle");
+    await typeId("app.tier_select", "system_all");
     await typeId("sandbox.app_search", "Tool");
     await clickId("sandbox.select_all_apps");
     await clickId("sandbox.program_checkbox");
@@ -616,15 +627,6 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await clickId("sandbox.save_rule_btn");
     await clickId("sandbox.rule_launch");
     await clickId("sandbox.rule_remove");
-
-    await clickId("nav.quarantine");
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    await clickId("quarantine.refresh");
-    await clickId("quarantine.browse_btn");
-    await typeId("quarantine.file_input", "Downloads/sample.exe");
-    await clickId("quarantine.add_btn");
-    await clickId("quarantine.restore_btn");
-    await clickId("quarantine.scan_downloads");
 
     await cdp.call("Browser.close");
     cdp.close();

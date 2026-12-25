@@ -1,6 +1,6 @@
-import type { ScanDepth, ScanToolConfig } from "./types";
+import type { AppDiscoveryTier, ScanDepth, ScanToolConfig } from "./types";
 
-export function defaultScanToolConfig(depth: ScanDepth = "medium"): ScanToolConfig {
+export function defaultScanToolConfig(depth: ScanDepth = "deep"): ScanToolConfig {
   switch (depth) {
     case "quick":
       return {
@@ -16,7 +16,22 @@ export function defaultScanToolConfig(depth: ScanDepth = "medium"): ScanToolConf
         use_osv_dev: false,
         use_virustotal: false,
       };
+    case "medium":
+      return {
+        depth,
+        use_yara: true,
+        use_binary_audit: true,
+        use_archive_unpack: true,
+        use_secret_audit: true,
+        use_authenticode: true,
+        use_defender_cli: true,
+        use_clamav_cli: true,
+        use_circl_hashlookup: false,
+        use_osv_dev: false,
+        use_virustotal: true,
+      };
     case "deep":
+    case "custom":
       return {
         depth,
         use_yara: true,
@@ -30,21 +45,6 @@ export function defaultScanToolConfig(depth: ScanDepth = "medium"): ScanToolConf
         use_osv_dev: true,
         use_virustotal: true,
       };
-    case "medium":
-    case "custom":
-      return {
-        depth,
-        use_yara: true,
-        use_binary_audit: true,
-        use_archive_unpack: true,
-        use_secret_audit: true,
-        use_authenticode: true,
-        use_defender_cli: true,
-        use_clamav_cli: true,
-        use_circl_hashlookup: false,
-        use_osv_dev: false,
-        use_virustotal: false,
-      };
   }
 }
 
@@ -55,11 +55,11 @@ export const SCAN_MODE_META: Record<ScanDepth, { label: string; help: string }> 
   },
   medium: {
     label: "Balanced Scan",
-    help: "Recommended. Also opens archives safely, checks publisher certificates, and runs Windows Defender or ClamAV.",
+    help: "Opens archives safely, checks publisher certificates, runs Windows Defender / ClamAV, and checks VirusTotal.",
   },
   deep: {
     label: "Deep Scan",
-    help: "Uses every built-in and external checker, including known-good software lookup, dependency CVE lookup, and VirusTotal.",
+    help: "Default. Runs every built-in and external checker, including known-good software lookup, dependency CVE lookup, and automatic VirusTotal lookup.",
   },
   custom: {
     label: "Custom Tools",
@@ -67,11 +67,26 @@ export const SCAN_MODE_META: Record<ScanDepth, { label: string; help: string }> 
   },
 };
 
+export const APP_DISCOVERY_TIER_META: Record<AppDiscoveryTier, { label: string; help: string }> = {
+  user_apps: {
+    label: "My Installed Apps",
+    help: "Shows user-installed apps similar to Windows Programs & Features without system helpers.",
+  },
+  desktop_apps: {
+    label: "All Program Folders",
+    help: "Adds extra vendor programs found inside installed application folders.",
+  },
+  system_all: {
+    label: "Everything (With System)",
+    help: "Shows every executable found including helpers, updaters, and Windows tools.",
+  },
+};
+
 export const SANDBOX_STRENGTH_LABELS: Record<string, { title: string; detail: string }> = {
   app_container_restricted: {
     title: "Windows Protective Sandbox",
     detail:
-      "Blocks Admin rights, limits memory, adds auto-close timers, isolates clipboard copy/paste, and blocks internet via Windows Firewall.",
+      "Blocks Admin rights, limits memory, optionally adds auto-close timers, isolates clipboard copy/paste, and blocks internet via Windows Firewall.",
   },
   strong_kernel_isolation: {
     title: "Linux Kernel Sandbox",
@@ -95,7 +110,7 @@ export const UI_STRINGS = {
   browserNoticeTitle: "Browser Safety Notice",
   browserNoticeBody:
     "Everything runs privately inside your browser with zero uploads. Web browsers cannot inspect installed apps, block internet, edit admin rights, or run sandboxes, so download the Desktop or Android app for those tools.",
-  downloadsHeading: "Download VibeGuard Apps",
+  downloadsHeading: "Download VibeGuard Installers",
   dropzoneTitle: "Drop a file, installer, link, or folder here to check it",
   dropzoneHint:
     "Inspects downloads, apps, links, shortcuts, and folders safely without opening or running them.",
@@ -118,7 +133,6 @@ export const UI_STRINGS = {
     network: "Internet Control",
     admin: "Admin Rights",
     sandbox: "Safe Sandbox",
-    quarantine: "Safe Vault",
   },
   verdicts: {
     known_malicious: "Known malicious",
@@ -128,62 +142,70 @@ export const UI_STRINGS = {
   },
   pageGuides: {
     checkSingle:
-      "How to use: Drop any file or folder above, or paste a website link. Choose Quick, Balanced, Deep, or pick individual checking tools below.",
+      "Drop any file, archive, shortcut, or folder above, or paste a website link. Deep Scan is active by default and checks every built-in and external tool including VirusTotal.",
     checkPrograms:
-      "How to use: Search all programs installed on your PC, check the ones you want (or Select All), and scan them together without launching anything.",
+      "Filter by My Installed Apps or Everything, check one or many programs, and scan them together without launching anything.",
     network:
-      "How to use: Select one or many apps to block from the internet permanently or for a custom time you type in. You can also pause existing Windows blocks temporarily, or update Admin Rights at the same time.",
+      "Pick one or many programs to block from going online permanently or for a typed custom duration. You can also pause existing firewall blocks temporarily or change Admin Rights at the same time.",
     admin:
-      "How to use: See which programs and background tasks have Administrator control. Turn off permanent admin access, remove access for a custom time, or grant temporary admin rights, and unlock Admin once so Windows does not ask every click.",
+      "View apps and background tasks holding Administrator access. Remove or pause Admin access on a timer, give temporary Admin rights, and unlock Admin once so Windows does not ask on every click.",
     sandbox:
-      "How to use: Run questionable programs inside a locked safety bubble so they cannot reach the internet, gain Admin rights, read your clipboard, or stay open forever. Add one or many programs to share the same sandbox rules, and optionally wrap the normal .exe so it always opens sandboxed.",
-    quarantine:
-      "How to use: Checking files only looks at them to warn you. Safe Vault goes further: it locks suspicious files inside a sealed vault folder so Windows cannot open or run them by accident. You can restore any file whenever you want.",
+      "Run questionable programs inside a locked bubble so they cannot gain Admin rights, read your clipboard, or reach the internet. Put multiple programs into one shared sandbox group and optionally wrap normal .exe launches automatically.",
   },
   impossibleTitle: "Desktop or Android App Needed",
   impossibleBody:
-    "Web browsers cannot see installed programs, block an app's internet, manage Admin rights, or run sandboxes. Get the Desktop or Android version for full protection.",
+    "Web browsers cannot see installed programs, block an app's internet, manage Admin rights, or run sandboxes. Get the Desktop or Android installer for full protection.",
   tooltips: {
     themeToggle: "Switch between light and dark themes",
-    downloadsOpen: "Download VibeGuard for Windows, macOS, Linux, Android, or Web",
+    downloadsOpen: "Download native VibeGuard Setup installers for Windows, macOS, Linux, Android, or Web",
     headerUndoAll: "Turn off all active VibeGuard internet blocks, admin overrides, and sandbox wrappers",
     sessionUnlock: "Confirm Windows Admin prompt once so changes happen immediately without asking every click",
     sessionLock: "Lock temporary VibeGuard Admin session",
     closeDialog: "Close this window",
     moreToggle: "Show or hide platform capability details",
+    appTierSelect: "Switch between user-installed apps (Programs & Features style), all program folders, or all executables including system helpers",
     checkModeSingle: "Check a single file, folder, website link, or shortcut",
     checkModePrograms: "List and scan programs already installed on your PC",
     browseFile: "Choose a file, installer, shortcut, or archive to check without running it",
     browseFolder: "Choose a folder to scan all files inside it",
+    omnibarInput: "Type or paste a website URL (https://...), public GitHub link, or local file/folder path to check",
     scanOmnibar: "Check the pasted website link, GitHub page, or file location",
     toggleDetails: "Show or hide technical file details like hashes and rule IDs",
     exportJson: "Download full machine-readable scan report",
     exportMd: "Download easy-to-read summary report",
     quickSandbox: "Open this program in Safe Sandbox settings",
     quickBlockNet: "Send this program to Internet Control",
-    quickQuarantine: "Lock this file away inside Safe Vault so it cannot run",
     copySha256: "Copy unique file fingerprint (SHA-256)",
+    programsSearch: "Filter listed programs by display name, folder, or executable path",
+    programsFilter: "Filter programs by scan result status",
     programsSelectAll: "Select or clear every listed program",
     programsScanSelected: "Check every selected program safely",
     programsScanAll: "Check every program shown here",
     programsCancelScan: "Stop the batch check after the current app finishes",
     programsRefresh: "Scan your PC again for newly installed or removed programs",
     programsGroupToggle: "Switch between severity groups and one sorted list",
-    programsVtToggle: "Also check file fingerprints on VirusTotal during the scan",
-    programsScanOne: "Check this program now",
+    programsVtToggle: "Also look up file fingerprints automatically on VirusTotal during batch scans",
+    programsScanOne: "Check this program now without opening it",
     programsToggleRow: "Expand or hide findings for this program",
     programsOpenDossier: "Open full inspection details for this program",
-    vtOpenReport: "Open the independent VirusTotal security page in your browser",
-    vtCheckHash: "Look up vendor scores using your optional saved API key (never uploads files)",
-    vtSubmitUrl: "Ask VirusTotal to check this website link",
+    vtOpenReport: "Open this file or web link on VirusTotal in your browser",
+    vtCheckHash: "Fetch live VirusTotal vendor detection counts inline",
+    vtSubmitUrl: "Ask VirusTotal to scan this web link now and fetch its vendor scores",
+    vtApiInput: "Paste your optional free VirusTotal API v3 key so inline vendor scores load automatically",
     vtSaveKey: "Save your optional free VirusTotal API key on this PC",
-    vtUploadOpen: "Open VirusTotal in your browser if you want to upload the file manually",
+    vtUploadOpen: "Open VirusTotal website in your browser",
+    netSearchApps: "Filter installed programs by name or executable path",
     netSelectAllApps: "Select or clear all matching programs",
-    netApplySelected: "Apply chosen internet and optional admin changes to all selected programs at once",
+    netManualApp: "Paste or type any program .exe path manually",
+    netMediumSelect: "Choose whether firewall rules apply to Wi-Fi, wired Ethernet, mobile data, or all connections",
+    netCombinedAdmin: "Optionally remove or grant Admin Rights for selected programs at the same time",
     netBrowse: "Browse for any program executable on your computer",
     netBlock: "Block internet access permanently using Windows Firewall",
     netTempBlock: "Block internet access for the custom time you entered",
     netTempAllow: "Temporarily pause active firewall blocks so selected apps can go online",
+    netRuleSearch: "Filter active firewall rules by app name, rule title, or path",
+    netRuleFilter: "Switch between blocked apps, timed VibeGuard rules, or all firewall app rules",
+    netRefreshRules: "Reload live Windows Firewall rules and timers",
     netSelectAllRules: "Select or clear all matching firewall rules",
     netBatchRuleEnable: "Turn on all selected firewall rules",
     netBatchRuleDisable: "Pause all selected firewall rules",
@@ -192,31 +214,46 @@ export const UI_STRINGS = {
     netRemoveRule: "Delete this block rule or restore normal blocked state",
     netPanic: "Emergency switch: block internet access for all apps immediately",
     netUndoAll: "Clear all VibeGuard internet blocks and restore paused rules",
+    durationAmount: "Type how many seconds, minutes, or hours this rule should last",
+    durationUnit: "Choose seconds, minutes, hours, or permanent duration",
     adminElevate: "Unlock Admin once so VibeGuard does not pop up Windows prompts on every change",
     adminRefresh: "Reload programs and background tasks that have Admin rights",
+    adminProgramSearch: "Search installed programs to give temporary Admin rights",
+    adminHolderSearch: "Search currently running elevated apps and scheduled tasks",
+    adminGrantInput: "Paste or type an executable path to give temporary Admin rights",
+    adminCombinedNet: "Optionally block or allow Internet access for these programs at the same time",
+    adminLaunchElevated: "Launch the selected app right away with Admin rights once granted",
     adminSelectAllHolders: "Select or clear all listed items",
     adminSelectAllPrograms: "Select or clear all matching programs",
     adminRevokeSelected: "Remove or temporarily pause Admin rights on all selected items",
-    adminGrantSelected: "Grant temporary Admin rights to all selected programs for your custom time",
     adminRevoke: "Remove Admin rights permanently or restart elevated app as a normal user",
     adminTempRevoke: "Turn off Admin rights for the custom time you entered and restore afterward",
     adminRestore: "Put original Admin rights back or end a temporary grant early",
-    adminTempGrant: "Give this program Admin rights for the custom time you entered",
+    adminTempGrant: "Give selected program(s) Admin rights using your custom timer above",
     adminFreeze: "Pause this running program cleanly",
     adminStop: "Close this program after confirmation",
+    sandboxAppSearch: "Search installed programs to add into this sandbox group",
+    sandboxExeInput: "Paste or browse any program executable path to sandbox",
+    sandboxRuleName: "Give this sandbox configuration a friendly group name (can hold many apps)",
+    sandboxPresetSelect: "Quickly fill recommended isolation rules for offline apps, dev tools, or browsers",
+    sandboxTimeLimit: "Auto-close the sandboxed app after N seconds (0 = stay open with no time limit)",
+    sandboxMemoryLimit: "Maximum RAM in megabytes the sandboxed app is allowed to use",
+    sandboxAllowNet: "Allow outbound internet connections while this app runs inside the sandbox",
+    sandboxAllowChild: "Allow the sandboxed app to launch helper apps like cmd.exe or subprocesses",
+    sandboxAllowClipboard: "Allow reading or writing text and files on your Windows clipboard",
+    sandboxAllowCameraMic: "Allow webcam or microphone access inside the sandbox policy",
+    sandboxAllowDevices: "Allow USB drives or attached hardware devices inside the sandbox policy",
+    sandboxSharedFolder: "Optional folder path the sandboxed app should start inside",
+    sandboxTryIfeo: "Wrap the native .exe permanently so double-clicking it anywhere in Windows runs inside this sandbox",
+    sandboxCreateShortcut: "Create a Desktop shortcut labeled (Sandboxed) for safe launching",
     sandboxLaunch: "Open this program once inside the safety sandbox",
     sandboxBrowse: "Browse your PC for another program executable to add",
-    sandboxBrowseFolder: "Pick a folder the sandboxed program is allowed to access",
     sandboxSelectAllApps: "Select or clear matching installed programs to add to this rule",
     sandboxSaveGroup: "Save these sandbox rules and wrap every selected program cleanly",
     sandboxRunRule: "Start this program inside its sandbox right now",
     sandboxRemoveRule: "Remove sandbox wrapper and shortcuts for this program",
-    quarantineRefresh: "Refresh Downloads folder count and Safe Vault contents",
-    quarantineScanDownloads: "Check everything inside your Downloads folder",
-    quarantineFileBtn: "Lock the chosen file into Safe Vault so nothing can run it",
-    quarantineRestoreBtn: "Unlock and return this file to its original folder",
     confirmProceed: "Confirm and apply this change",
-    downloadPlatform: "Open download link in browser",
+    downloadPlatform: "Open installer download link in your browser",
   },
   desktop: {
     confirmTitle: "Please Confirm",
@@ -228,14 +265,14 @@ export const UI_STRINGS = {
     checkHashBtn: "Fetch Scores Here",
     submitUrlBtn: "Scan Link on VirusTotal",
     checkingLabel: "Checking VirusTotal...",
-    keyLabel: "Optional VirusTotal API Key",
+    keyLabel: "VirusTotal API Key (Auto Scores)",
     keyPlaceholder: "Paste free VirusTotal API v3 key (saved on your PC only)",
     saveKeyBtn: "Save Key",
     uploadBtn: "Open VirusTotal Website",
     fileInstructions:
-      "VibeGuard never uploads your files. Click Open on VirusTotal to see what 70+ antivirus vendors say about this exact file fingerprint.",
+      "VibeGuard never uploads your files. Open on VirusTotal checks this exact fingerprint online; add a free API key once for automatic inline vendor scores.",
     urlInstructions:
-      "Click Open on VirusTotal to see domain & phishing checks for this web link, or fetch vendor counts inline if you added a key.",
+      "Open on VirusTotal searches this exact web link directly, or add a free API key once so VibeGuard submits & scores URLs automatically.",
   },
 } as const;
 
@@ -249,25 +286,25 @@ export const NATIVE_DOWNLOAD_LINKS = [
   {
     platform: "Windows",
     testId: "downloads.windows",
-    label: "Windows Installer / App",
-    href: "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Windows.exe",
+    label: "Windows Setup Installer (.exe)",
+    href: "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Windows-Setup.exe",
   },
   {
     platform: "macOS",
     testId: "downloads.macos",
-    label: "macOS App Archive",
-    href: "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-macOS.zip",
+    label: "macOS Disk Image (.dmg)",
+    href: "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-macOS.dmg",
   },
   {
     platform: "Linux",
     testId: "downloads.linux",
-    label: "Linux App Archive",
-    href: "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Linux.tar.gz",
+    label: "Linux Installer (.deb)",
+    href: "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Linux.deb",
   },
   {
     platform: "Android",
     testId: "downloads.android",
-    label: "Android App (APK)",
+    label: "Android App (.apk)",
     href: "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Android.apk",
   },
 ] as const;
