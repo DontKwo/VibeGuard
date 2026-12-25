@@ -338,6 +338,7 @@ pub fn grant_admin_privilege(exe_path: &str, launch_now: bool) -> Result<String,
 }
 
 /// Strips trailing Windows user SID suffixes (e.g. `.S-1-5-21-...`) into clean app-friendly names.
+#[cfg(target_os = "windows")]
 fn clean_task_display_name(raw: &str) -> String {
     if let Some(pos) = raw.find(".S-1-5-") {
         raw[..pos].to_string()

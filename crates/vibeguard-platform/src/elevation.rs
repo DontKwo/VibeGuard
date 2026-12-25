@@ -258,7 +258,7 @@ pub fn unlock_admin_session() -> Result<(), String> {
                 let _ = std::fs::remove_file(&ready_path);
                 let _ = std::fs::remove_file(&boot_path);
                 let addr = SocketAddr::from(([127, 0, 0, 1], port));
-                let handle = ElevatedSessionHandle { addr, token };
+                let handle = ElevatedSessionHandle { addr, token: token.clone() };
                 if send_session_request(&handle, "ping", None).is_ok() {
                     if let Ok(mut guard) = session_mutex().lock() {
                         *guard = Some(handle);
