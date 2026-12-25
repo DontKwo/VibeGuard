@@ -2,6 +2,8 @@
 
 //! WebAssembly bridge exposing VibeGuard static scanning to browser Web Workers.
 
+use std::fmt::Write as _;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vibeguard_core::types::{EngineProfile, ScanLimits, VirtualEntry};
@@ -90,7 +92,12 @@ impl WasmSha256Stream {
     }
 
     pub fn finalize_hex(self) -> String {
-        hex::encode(self.hasher.finalize())
+        let digest = self.hasher.finalize();
+        let mut out = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            let _ = write!(out, "{byte:02x}");
+        }
+        out
     }
 }
 

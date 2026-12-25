@@ -3,6 +3,7 @@ use std::process::{Command, Output};
 use serde::{Deserialize, Serialize};
 use vibeguard_policy::NetworkMedium;
 
+#[cfg(target_os = "windows")]
 use crate::elevation::{PrivilegedOp, execute_privileged_op};
 use crate::resolve::{expand_path_env, resolve_target_executable_string};
 
@@ -39,6 +40,7 @@ fn run_hidden_command(program: &str, args: &[&str]) -> Result<Output, String> {
     cmd.output().map_err(|err| format!("{program} failed: {err}"))
 }
 
+#[cfg(target_os = "windows")]
 fn is_elevation_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("elevation")
@@ -48,6 +50,7 @@ fn is_elevation_error(err: &str) -> bool {
         || lower.contains("operation not permitted")
 }
 
+#[cfg(target_os = "windows")]
 fn run_netsh_with_elevation(args: Vec<String>) -> Result<String, String> {
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_hidden_command("netsh", &refs)?;
@@ -63,6 +66,7 @@ fn run_netsh_with_elevation(args: Vec<String>) -> Result<String, String> {
     Err(combined)
 }
 
+#[cfg(target_os = "windows")]
 fn run_powershell_with_elevation(script: String) -> Result<String, String> {
     let out = run_hidden_command(
         "powershell",
@@ -80,6 +84,7 @@ fn run_powershell_with_elevation(script: String) -> Result<String, String> {
     Err(combined)
 }
 
+#[cfg(target_os = "windows")]
 fn escape_ps_single_quoted(raw: &str) -> String {
     raw.replace('\0', "").replace('\'', "''")
 }

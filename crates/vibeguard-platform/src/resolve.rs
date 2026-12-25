@@ -126,11 +126,16 @@ pub fn resolve_scan_target(raw_path: &Path) -> Result<ResolvedTarget, String> {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "shortcut".to_string());
                 if let Some(parsed) = parse_shortcut_metadata(&name, &raw_bytes) {
-                    let mut target_opt = parsed.target_path.clone();
                     #[cfg(target_os = "windows")]
-                    if lower_ext == "lnk" && target_opt.is_none() {
-                        target_opt = resolve_lnk_via_wsh(&current);
-                    }
+                    let target_opt = parsed.target_path.clone().or_else(|| {
+                        if lower_ext == "lnk" {
+                            resolve_lnk_via_wsh(&current)
+                        } else {
+                            None
+                        }
+                    });
+                    #[cfg(not(target_os = "windows"))]
+                    let target_opt = parsed.target_path.clone();
                     if let Some(raw_target) = target_opt {
                         shortcut_target_raw = Some(raw_target.clone());
                         shortcut_args = parsed.arguments.clone();

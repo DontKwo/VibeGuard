@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+#[cfg(target_os = "windows")]
 use std::time::Duration;
 
 use serde::Serialize;
