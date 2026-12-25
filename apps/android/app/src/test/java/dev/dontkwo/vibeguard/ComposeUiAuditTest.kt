@@ -64,11 +64,11 @@ class ComposeUiAuditTest {
         assertEquals(listOf("https://example.com"), openedUrls)
 
         composeRule.onNodeWithTag("nav.audit").performClick()
+        composeRule.onNodeWithTag("audit.inspect").performClick()
+        composeRule.onNodeWithText("com.example.sample", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("audit.scan_one").performClick()
         assertEquals(1, scanAppCount)
         composeRule.onNodeWithTag("audit.tier_toggle").performClick()
-        composeRule.onNodeWithTag("audit.inspect").performClick()
-        composeRule.onNodeWithText("com.example.sample", substring = true).assertIsDisplayed()
 
         composeRule.onNodeWithTag("nav.network").performClick()
         composeRule.onNodeWithTag("vpn.toggle_app").performClick()

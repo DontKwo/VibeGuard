@@ -193,6 +193,7 @@ jobs:
     needs: [test, version]
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
@@ -201,6 +202,13 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            apps/desktop
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -307,6 +315,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Android Rust artifacts
+        uses: Swatinem/rust-cache@v2
 
       - name: Setup Android NDK & cargo-ndk
         uses: nttld/setup-ndk@v1
