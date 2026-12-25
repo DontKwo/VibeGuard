@@ -3,6 +3,7 @@
 //! WebAssembly bridge exposing VibeGuard static scanning to browser Web Workers.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use vibeguard_core::types::{EngineProfile, ScanLimits, VirtualEntry};
 use vibeguard_core::Scanner;
 use wasm_bindgen::prelude::*;
@@ -56,6 +57,47 @@ pub fn scan_bytes(name: &str, data: &[u8]) -> Result<JsValue, JsValue> {
         .map_err(|err| JsValue::from_str(&err))?;
     let report = scanner.scan_bytes(name, data, None, &[]);
     serde_wasm_bindgen::to_value(&report).map_err(|err| JsValue::from_str(&err.to_string()))
+}
+
+/// Inspects an HTTP/HTTPS URL statically for deception and risky download targets.
+#[wasm_bindgen]
+pub fn scan_url(raw_url: &str) -> Result<JsValue, JsValue> {
+    let scanner = Scanner::new(EngineProfile::BrowserLiteWasm, ScanLimits::browser_default())
+        .map_err(|err| JsValue::from_str(&err))?;
+    let report = scanner
+        .scan_url(raw_url)
+        .map_err(|err| JsValue::from_str(&err))?;
+    serde_wasm_bindgen::to_value(&report).map_err(|err| JsValue::from_str(&err.to_string()))
+}
+
+/// Computes full SHA-256 hex incrementally across arbitrarily large browser File chunks.
+#[wasm_bindgen]
+pub struct WasmSha256Stream {
+    hasher: Sha256,
+}
+
+#[wasm_bindgen]
+impl WasmSha256Stream {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            hasher: Sha256::new(),
+        }
+    }
+
+    pub fn update(&mut self, chunk: &[u8]) {
+        self.hasher.update(chunk);
+    }
+
+    pub fn finalize_hex(self) -> String {
+        hex::encode(self.hasher.finalize())
+    }
+}
+
+impl Default for WasmSha256Stream {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Recursively scans a folder or fetched GitHub repo tree locally in WebAssembly.

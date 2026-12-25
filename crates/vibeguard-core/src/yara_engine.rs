@@ -88,4 +88,31 @@ impl YaraScanner {
         }
         Ok(())
     }
+
+    /// Scans an on-disk file directly using YARA-X without holding multi-GB files in Vec<u8>.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn scan_file(
+        &self,
+        display_name: &str,
+        disk_path: &std::path::Path,
+        findings: &mut Vec<Finding>,
+    ) -> Result<(), String> {
+        let mut scanner = YaraXScanner::new(&self.rules);
+        let results = scanner
+            .scan_file(disk_path)
+            .map_err(|err| format!("YARA-X file scan failed: {err}"))?;
+
+        for matched in results.matching_rules() {
+            let ident = matched.identifier();
+            findings.push(Finding {
+                id: format!("YARA_{ident}"),
+                severity: Severity::High,
+                category: "yara_rule".to_string(),
+                title: format!("Matched YARA-X rule: {ident}"),
+                detail: format!("Pattern matched in {display_name}"),
+                path: display_name.to_string(),
+            });
+        }
+        Ok(())
+    }
 }

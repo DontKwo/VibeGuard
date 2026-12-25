@@ -1,5 +1,6 @@
 import type { ScanReport } from "../types";
 import { UI_STRINGS } from "../strings";
+import { buildVirusTotalFileUrl, buildVirusTotalUrlReportLink } from "./virustotal";
 
 function safeBaseName(targetName: string): string {
   const base = targetName.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
@@ -8,6 +9,10 @@ function safeBaseName(targetName: string): string {
 
 export function formatReportMarkdown(report: ScanReport): string {
   const verdictLabel = UI_STRINGS.verdicts[report.verdict];
+  const vtLink =
+    report.detected_type === "web_url"
+      ? buildVirusTotalUrlReportLink(report.target_name)
+      : buildVirusTotalFileUrl(report.sha256);
   const lines = [
     `# VibeGuard Scan Report: ${report.target_name}`,
     "",
@@ -16,7 +21,7 @@ export function formatReportMarkdown(report: ScanReport): string {
     `- **Size:** ${report.size_bytes} bytes`,
     `- **SHA-256:** \`${report.sha256}\``,
     `- **BLAKE3:** \`${report.blake3}\``,
-    `- **VirusTotal SHA-256 Link:** https://www.virustotal.com/gui/file/${report.sha256}`,
+    `- **VirusTotal Report Link:** ${vtLink}`,
     `- **Engine Profile:** ${report.engine_profile}`,
     "",
     "## Reasons",

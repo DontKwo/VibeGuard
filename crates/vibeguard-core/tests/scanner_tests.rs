@@ -162,6 +162,27 @@ fn benign_docs_and_trusted_installers_do_not_trigger_false_positives() {
 }
 
 #[test]
+fn inspects_urls_and_allows_large_native_files() {
+    let limits = ScanLimits::default();
+    assert_eq!(limits.max_file_bytes, usize::MAX);
+
+    let scanner = Scanner::new(EngineProfile::DesktopFull, limits).expect("scanner");
+    let clean_url = scanner
+        .scan_url("https://github.com/DontKwo/VibeGuard")
+        .expect("clean github url");
+    assert_eq!(clean_url.detected_type, ContentKind::WebUrl);
+    assert_eq!(clean_url.verdict, Verdict::NoThreatsFound);
+
+    let spoofed = scanner
+        .scan_url("http://trusted.example@198.51.100.42/payload.exe")
+        .expect("spoofed url");
+    assert_eq!(spoofed.verdict, Verdict::Suspicious);
+    assert!(spoofed.findings.iter().any(|f| f.id == "URL_USERINFO_SPOOF"));
+    assert!(spoofed.findings.iter().any(|f| f.id == "URL_RAW_IP_HOST"));
+    assert!(spoofed.findings.iter().any(|f| f.id == "URL_UNENCRYPTED_HTTP"));
+}
+
+#[test]
 fn parses_windows_lnk_and_xdg_desktop_shortcuts_safely() {
     let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()).expect("scanner");
     let benign_desktop = b"[Desktop Entry]\nType=Application\nName=Text Editor\nExec=/usr/bin/gedit %U\n";

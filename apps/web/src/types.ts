@@ -64,24 +64,6 @@ export interface PlatformCapability {
   reason: string;
 }
 
-export interface ProcessEntry {
-  pid: number;
-  ppid: number;
-  name: string;
-  exe_path: string | null;
-  publisher: string | null;
-  is_elevated: boolean;
-  is_critical: boolean;
-}
-
-export interface ProcessGroup {
-  group_id: string;
-  label: string;
-  match_basis: string;
-  name_hint_only: boolean;
-  pids: number[];
-}
-
 export interface StartupEntry {
   name: string;
   source: string;
@@ -89,8 +71,24 @@ export interface StartupEntry {
   runs_elevated: boolean;
 }
 
+export interface AdminHolderEntry {
+  id: string;
+  name: string;
+  kind: string;
+  executable_path: string | null;
+  pid: number | null;
+  scope: string;
+  detail: string;
+  is_critical: boolean;
+  can_revoke: boolean;
+  can_temp_grant: boolean;
+  expires_at_unix: number | null;
+  active_override: string | null;
+}
+
 export interface AdminSnapshot {
-  elevated: ProcessEntry[];
+  is_app_elevated: boolean;
+  holders: AdminHolderEntry[];
   startup: StartupEntry[];
   remediation_note: string;
 }
@@ -104,11 +102,26 @@ export interface SandboxPolicy {
   allow_admin: boolean;
   memory_limit_mb: number;
   time_limit_secs: number | null;
+  shared_folder: string | null;
 }
 
 export interface SandboxInfo {
   strength: "strong_kernel_isolation" | "app_container_restricted" | "seatbelt_deprecated";
   presets: SandboxPolicy[];
+}
+
+export interface SystemFirewallRule {
+  id: string;
+  rule_name: string;
+  display_name: string;
+  direction: string;
+  action: string;
+  enabled: boolean;
+  program: string | null;
+  profile: string;
+  source: string;
+  expires_at_unix: number | null;
+  temporary_kind: string | null;
 }
 
 export interface QuarantineRecord {
@@ -146,30 +159,6 @@ export interface InstalledAppCandidate {
   executable_path: string;
   source: string;
   resolved_via: string | null;
-}
-
-export interface NetworkRuleRecord {
-  id: string;
-  kind: string;
-  target: string;
-  action: string;
-  medium: "all" | "wifi" | "wired" | "mobile_data";
-  expires_at_unix: number | null;
-  active: boolean;
-  note: string;
-}
-
-export interface ProcessTreeNode {
-  pid: number;
-  name: string;
-  is_critical: boolean;
-  children: ProcessTreeNode[];
-}
-
-export interface GroupActionPreview {
-  action: string;
-  target_pids: number[];
-  skipped_critical_pids: number[];
 }
 
 export interface SandboxAppRule {

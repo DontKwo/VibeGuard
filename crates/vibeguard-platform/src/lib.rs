@@ -1,6 +1,7 @@
 //! Platform capability truth matrix, OS inspection, and fixed-command helper protocol.
 
 pub mod admin_ctrl;
+pub mod elevation;
 pub mod network;
 pub mod process_ctrl;
 pub mod resolve;

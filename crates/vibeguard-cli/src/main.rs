@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use vibeguard_core::Scanner;
 use vibeguard_core::types::{EngineProfile, ScanLimits, Verdict};
+use vibeguard_platform::elevation::try_dispatch_privileged_op;
 use vibeguard_platform::network::{clear_network_block, set_panic_lockdown};
 use vibeguard_platform::resolve::scan_disk_target;
 use vibeguard_platform::sandbox::{remove_sandbox_rule_artifacts, try_dispatch_sandbox_cli};
@@ -12,6 +13,9 @@ use vibeguard_policy::{PolicyStore, default_state_dir, hash_file_sha256};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = try_dispatch_privileged_op(&args) {
+        return ExitCode::from((code.clamp(0, 255)) as u8);
+    }
     if let Some(code) = try_dispatch_sandbox_cli(&args) {
         return ExitCode::from((code.clamp(0, 255)) as u8);
     }

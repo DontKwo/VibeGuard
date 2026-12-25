@@ -13,13 +13,13 @@ object MotionThemeTokens {
     val BlurActive: Dp = 0.dp
     val SpacingSmall: Dp = 8.dp
     val SpacingMedium: Dp = 16.dp
-    val DarkBg = Color(0xFF0B0F17)
-    val DarkSurface = Color(0xFF131924)
+    val DarkBg = Color(0xFF090D16)
+    val DarkSurface = Color(0xFF121A2B)
     val DarkText = Color(0xFFF1F5F9)
-    val LightBg = Color(0xFFF4F6F9)
+    val LightBg = Color(0xFFF5F7FB)
     val LightSurface = Color(0xFFFFFFFF)
     val LightText = Color(0xFF0F172A)
-    val Accent = Color(0xFF2563EB)
+    val Accent = Color(0xFF1D4ED8)
     val Danger = Color(0xFFEF4444)
     val Warn = Color(0xFFF59E0B)
     val Scrim = Color(0xB8020617)

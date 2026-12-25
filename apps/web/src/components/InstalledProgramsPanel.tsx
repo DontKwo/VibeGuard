@@ -1,6 +1,18 @@
 import React, { useMemo, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  Lock,
+  Network,
+  Play,
+  RefreshCw,
+  Search,
+  Square,
+} from "lucide-react";
+import { buildVirusTotalFileUrl } from "../lib/virustotal";
 import { UI_STRINGS } from "../strings";
-import type { InstalledAppCandidate, ScanReport, SeverityKind, VerdictKind } from "../types";
+import type { InstalledAppCandidate, ScanReport, SeverityKind, VerdictKind, VirusTotalReview } from "../types";
 import { ExpandMorph } from "./MotionPrimitives";
 
 export type ProgramTierKey = VerdictKind | "unscanned";
@@ -35,17 +47,17 @@ function reportSeverityScore(report: ScanReport | undefined): number {
   return report.findings.reduce((acc, item) => acc + (SEVERITY_WEIGHT[item.severity] ?? 0), 0);
 }
 
-function tierTone(tier: ProgramTierKey): "malicious" | "suspicious" | "clean" | "partial" {
+function tierBadgeStyle(tier: ProgramTierKey): React.CSSProperties {
   switch (tier) {
     case "known_malicious":
-      return "malicious";
+      return { backgroundColor: "var(--ui-danger-soft)", color: "var(--ui-danger)" };
     case "suspicious":
-      return "suspicious";
+      return { backgroundColor: "var(--ui-warn-soft)", color: "var(--ui-warn)" };
     case "no_threats_found":
-      return "clean";
+      return { backgroundColor: "var(--ui-success-soft)", color: "var(--ui-success)" };
     case "not_fully_checked":
     case "unscanned":
-      return "partial";
+      return { backgroundColor: "var(--ui-surface-2)", color: "var(--ui-muted)" };
   }
 }
 
@@ -86,6 +98,7 @@ export function sortProgramsBySeverity(
 export function InstalledProgramsPanel({
   installedApps,
   resultsByPath,
+  vtResultsByPath,
   scanningPath,
   batchProgress,
   onRefresh,
@@ -93,24 +106,28 @@ export function InstalledProgramsPanel({
   onScanBatch,
   onCancelBatch,
   onOpenDossier,
+  onOpenExternalUrl,
   onRunSandbox,
   onBlockNetwork,
 }: {
   installedApps: InstalledAppCandidate[];
   resultsByPath: Record<string, ScanReport>;
+  vtResultsByPath: Record<string, VirusTotalReview>;
   scanningPath: string | null;
   batchProgress: BatchProgressState | null;
   onRefresh: () => void;
   onScanOne: (app: InstalledAppCandidate) => Promise<void>;
-  onScanBatch: (apps: InstalledAppCandidate[]) => Promise<void>;
+  onScanBatch: (apps: InstalledAppCandidate[], useVt: boolean) => Promise<void>;
   onCancelBatch: () => void;
   onOpenDossier: (report: ScanReport, exePath: string) => void;
+  onOpenExternalUrl: (url: string) => void;
   onRunSandbox: (exePath: string, appName: string) => void;
   onBlockNetwork: (exePath: string) => void;
 }): React.ReactElement {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [tierFilter, setTierFilter] = useState<"all" | "threats" | "clean" | "unscanned">("all");
   const [groupedView, setGroupedView] = useState<boolean>(true);
+  const [useVirusTotal, setUseVirusTotal] = useState<boolean>(false);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
   const [expandedGroups, setExpandedGroups] = useState<Record<ProgramTierKey, boolean>>({
@@ -165,19 +182,17 @@ export function InstalledProgramsPanel({
     filteredSorted.length > 0 && filteredSorted.every((app) => selectedPaths.has(app.executable_path));
 
   const toggleSelectAll = (): void => {
+    const next = new Set(selectedPaths);
     if (allVisibleSelected) {
-      const next = new Set(selectedPaths);
       for (const app of filteredSorted) {
         next.delete(app.executable_path);
       }
-      setSelectedPaths(next);
     } else {
-      const next = new Set(selectedPaths);
       for (const app of filteredSorted) {
         next.add(app.executable_path);
       }
-      setSelectedPaths(next);
     }
+    setSelectedPaths(next);
   };
 
   const toggleOne = (exePath: string): void => {
@@ -197,19 +212,21 @@ export function InstalledProgramsPanel({
 
   const renderProgramRow = (app: InstalledAppCandidate): React.ReactElement => {
     const rep = resultsByPath[app.executable_path];
+    const vt = vtResultsByPath[app.executable_path];
     const rowExpanded = Boolean(expandedRows[app.executable_path]);
     const isScanningThis = scanningPath === app.executable_path;
     const tier: ProgramTierKey = rep ? rep.verdict : "unscanned";
+    const style = tierBadgeStyle(tier);
     const sortedFindings = sortedFindingsFor(rep);
 
     return (
-      <div key={app.executable_path} className="vg-program-row">
-        <div className="vg-flex-between">
-          <div className="vg-program-main">
-            <label
-              className="vg-check-target"
-              title={`Select ${app.name} for batch scan`}
-            >
+      <div
+        key={app.executable_path}
+        className="border-t border-[var(--ui-border)] py-3 first:border-t-0"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-60 flex-1 items-start gap-2">
+            <label className="vg-check-target" title={`Select ${app.name} for batch scan`}>
               <input
                 type="checkbox"
                 data-testid="programs.select_item"
@@ -218,26 +235,50 @@ export function InstalledProgramsPanel({
                 onChange={(): void => toggleOne(app.executable_path)}
               />
             </label>
-            <div className="vg-program-meta">
-              <div className="vg-toolbar">
-                <strong>{app.name}</strong>
-                <span className="vg-badge" data-tone="partial">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <strong className="text-sm font-semibold">{app.name}</strong>
+                <span className="rounded-md bg-[var(--ui-surface-2)] px-2 py-0.5 text-xs text-[var(--ui-muted)]">
                   {app.source}
                 </span>
-                <span className="vg-badge" data-tone={tierTone(tier)}>
+                <span className="rounded-md px-2 py-0.5 text-xs font-semibold" style={style}>
                   {isScanningThis ? "Scanning..." : tierLabel(tier)}
                 </span>
+                {vt && vt.status === "ok" && (
+                  <span
+                    className="rounded-md px-2 py-0.5 text-xs font-semibold"
+                    style={{
+                      backgroundColor: vt.malicious_count > 0 ? "var(--ui-danger-soft)" : "var(--ui-success-soft)",
+                      color: vt.malicious_count > 0 ? "var(--ui-danger)" : "var(--ui-success)",
+                    }}
+                  >
+                    VT: {vt.malicious_count} flagged
+                  </span>
+                )}
               </div>
-              <div className="vg-mono vg-muted-xs ui-selectable-text">{app.executable_path}</div>
+              <div className="vg-mono text-xs text-[var(--ui-muted)] ui-selectable-text">
+                {app.executable_path}
+              </div>
               {app.resolved_via && (
-                <div className="vg-mono vg-muted-xs ui-selectable-text">
-                  Resolved shortcut or link: {app.resolved_via}
+                <div className="vg-mono text-xs text-[var(--ui-muted)] ui-selectable-text">
+                  Resolved link: {app.resolved_via}
                 </div>
               )}
             </div>
           </div>
 
-          <div className="vg-toolbar">
+          <div className="flex flex-wrap items-center gap-2">
+            {rep?.sha256 && (
+              <button
+                type="button"
+                data-testid="programs.vt_link"
+                title={UI_STRINGS.tooltips.vtOpenReport}
+                onClick={(): void => onOpenExternalUrl(buildVirusTotalFileUrl(rep.sha256))}
+              >
+                <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                <span>VirusTotal</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="programs.scan_one"
@@ -247,7 +288,8 @@ export function InstalledProgramsPanel({
                 void onScanOne(app);
               }}
             >
-              {isScanningThis ? "Scanning..." : "Scan"}
+              <Play className="h-4 w-4" aria-hidden="true" />
+              <span>{isScanningThis ? "Scanning..." : "Scan"}</span>
             </button>
             {rep && (
               <button
@@ -262,7 +304,7 @@ export function InstalledProgramsPanel({
                   }))
                 }
               >
-                {rowExpanded ? "Hide report" : "View report"}
+                <span>{rowExpanded ? "Hide details" : "Details"}</span>
               </button>
             )}
           </div>
@@ -270,23 +312,28 @@ export function InstalledProgramsPanel({
 
         {rep && (
           <ExpandMorph open={rowExpanded}>
-            <div className="vg-program-details vg-stack-sm">
-              <div className="vg-mono vg-muted-xs ui-selectable-text">
-                {rep.detected_type} | {rep.size_bytes} bytes | SHA-256: {rep.sha256}
+            <div className="mt-3 space-y-2 rounded-xl bg-[var(--ui-surface-2)] p-3 text-xs">
+              <div className="vg-mono text-[var(--ui-muted)] ui-selectable-text">
+                {rep.detected_type} | {rep.size_bytes.toLocaleString()} B | SHA-256: {rep.sha256}
               </div>
-              <ul className="vg-list-reasons">
+              <ul className="m-0 list-disc space-y-1 pl-4">
                 {rep.reasons.map((reason) => (
                   <li key={reason} className="ui-selectable-text">
                     {reason}
                   </li>
                 ))}
               </ul>
+              {vt && (
+                <div className="rounded-lg bg-[var(--ui-surface)] p-2 ui-selectable-text">
+                  <strong>VirusTotal:</strong> {vt.summary}
+                </div>
+              )}
               {sortedFindings.slice(0, 6).map((f, idx) => (
-                <div key={`${f.id}-${idx}`} className="vg-muted-xs ui-selectable-text">
+                <div key={`${f.id}-${idx}`} className="ui-selectable-text">
                   <strong>[{f.severity}] {f.title}:</strong> {f.detail}
                 </div>
               ))}
-              <div className="vg-toolbar">
+              <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="button"
                   data-testid="programs.open_dossier"
@@ -294,7 +341,7 @@ export function InstalledProgramsPanel({
                   title={UI_STRINGS.tooltips.programsOpenDossier}
                   onClick={(): void => onOpenDossier(rep, app.executable_path)}
                 >
-                  Open full dossier
+                  Open full report
                 </button>
                 <button
                   type="button"
@@ -302,7 +349,8 @@ export function InstalledProgramsPanel({
                   title={UI_STRINGS.tooltips.quickSandbox}
                   onClick={(): void => onRunSandbox(app.executable_path, app.name)}
                 >
-                  Run in Sandbox
+                  <Lock className="h-4 w-4" aria-hidden="true" />
+                  <span>Run in Sandbox</span>
                 </button>
                 <button
                   type="button"
@@ -310,7 +358,8 @@ export function InstalledProgramsPanel({
                   title={UI_STRINGS.tooltips.quickBlockNet}
                   onClick={(): void => onBlockNetwork(app.executable_path)}
                 >
-                  Block Network
+                  <Network className="h-4 w-4" aria-hidden="true" />
+                  <span>Block Network</span>
                 </button>
               </div>
             </div>
@@ -329,38 +378,46 @@ export function InstalledProgramsPanel({
   ];
 
   return (
-    <div className="vg-panel vg-stack-sm" data-testid="programs.panel">
-      <div className="vg-guide-banner ui-selectable-text">{UI_STRINGS.pageGuides.checkPrograms}</div>
+    <div className="space-y-4" data-testid="programs.panel">
+      <p className="m-0 text-sm text-[var(--ui-muted)] ui-selectable-text">
+        {UI_STRINGS.pageGuides.checkPrograms}
+      </p>
 
-      <div className="vg-toolbar">
-        <span className="vg-badge" data-tone="malicious">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="rounded-lg px-2.5 py-1 font-semibold" style={tierBadgeStyle("known_malicious")}>
           Malicious: {counts.known_malicious}
         </span>
-        <span className="vg-badge" data-tone="suspicious">
+        <span className="rounded-lg px-2.5 py-1 font-semibold" style={tierBadgeStyle("suspicious")}>
           Suspicious: {counts.suspicious}
         </span>
-        <span className="vg-badge" data-tone="partial">
+        <span className="rounded-lg px-2.5 py-1 font-semibold" style={tierBadgeStyle("not_fully_checked")}>
           Partial: {counts.not_fully_checked}
         </span>
-        <span className="vg-badge" data-tone="clean">
+        <span className="rounded-lg px-2.5 py-1 font-semibold" style={tierBadgeStyle("no_threats_found")}>
           Clean: {counts.no_threats_found}
         </span>
-        <span className="vg-badge" data-tone="partial">
-          Not scanned: {counts.unscanned}
+        <span className="rounded-lg px-2.5 py-1 font-semibold" style={tierBadgeStyle("unscanned")}>
+          Unscanned: {counts.unscanned}
         </span>
       </div>
 
-      <div className="vg-toolbar">
-        <input
-          id="programs.search"
-          data-testid="programs.search"
-          type="search"
-          value={searchQuery}
-          aria-label="Filter installed programs"
-          placeholder="Filter by program name, executable path, or source..."
-          onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setSearchQuery(ev.target.value)}
-          className="vg-input-grow"
-        />
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-56 flex-1">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ui-muted)]"
+            aria-hidden="true"
+          />
+          <input
+            id="programs.search"
+            data-testid="programs.search"
+            type="search"
+            value={searchQuery}
+            aria-label="Filter installed programs"
+            placeholder="Search programs by name, path, or source..."
+            onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setSearchQuery(ev.target.value)}
+            className="w-full pl-9"
+          />
+        </div>
         <select
           id="programs.filter"
           data-testid="programs.filter"
@@ -381,7 +438,7 @@ export function InstalledProgramsPanel({
           title={UI_STRINGS.tooltips.programsGroupToggle}
           onClick={(): void => setGroupedView((prev) => !prev)}
         >
-          {groupedView ? "Switch to flat list" : "Group by severity"}
+          <span>{groupedView ? "Flat list" : "Group by severity"}</span>
         </button>
         <button
           type="button"
@@ -390,18 +447,19 @@ export function InstalledProgramsPanel({
           title={UI_STRINGS.tooltips.programsRefresh}
           onClick={onRefresh}
         >
-          Refresh list
+          <RefreshCw className="h-4 w-4" aria-hidden="true" />
+          <span>Refresh</span>
         </button>
       </div>
 
-      <div className="vg-toolbar">
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3">
         <button
           type="button"
           data-testid="programs.select_all"
           title={UI_STRINGS.tooltips.programsSelectAll}
           onClick={toggleSelectAll}
         >
-          {allVisibleSelected ? "Clear selection" : `Select all (${filteredSorted.length})`}
+          <span>{allVisibleSelected ? "Clear selection" : `Select all (${filteredSorted.length})`}</span>
         </button>
         <button
           type="button"
@@ -409,10 +467,10 @@ export function InstalledProgramsPanel({
           disabled={isBusy || selectedApps.length === 0}
           title={UI_STRINGS.tooltips.programsScanSelected}
           onClick={(): void => {
-            void onScanBatch(selectedApps);
+            void onScanBatch(selectedApps, useVirusTotal);
           }}
         >
-          Scan selected ({selectedApps.length})
+          <span>Scan selected ({selectedApps.length})</span>
         </button>
         <button
           type="button"
@@ -421,11 +479,27 @@ export function InstalledProgramsPanel({
           disabled={isBusy || filteredSorted.length === 0}
           title={UI_STRINGS.tooltips.programsScanAll}
           onClick={(): void => {
-            void onScanBatch(filteredSorted);
+            void onScanBatch(filteredSorted, useVirusTotal);
           }}
         >
-          Scan all ({filteredSorted.length})
+          <span>Scan all ({filteredSorted.length})</span>
         </button>
+
+        <label
+          className="ml-auto flex cursor-pointer items-center gap-2 text-xs text-[var(--ui-muted)]"
+          title={UI_STRINGS.tooltips.programsVtToggle}
+        >
+          <input
+            id="programs.use_vt"
+            data-testid="programs.use_vt"
+            type="checkbox"
+            checked={useVirusTotal}
+            onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setUseVirusTotal(ev.target.checked)}
+            className="h-5 w-5"
+          />
+          <span>Also look up hashes on VirusTotal</span>
+        </label>
+
         {batchProgress?.active && (
           <button
             type="button"
@@ -434,24 +508,25 @@ export function InstalledProgramsPanel({
             title={UI_STRINGS.tooltips.programsCancelScan}
             onClick={onCancelBatch}
           >
-            Stop batch scan
+            <Square className="h-4 w-4" aria-hidden="true" />
+            <span>Stop scan</span>
           </button>
         )}
       </div>
 
       {batchProgress && (
-        <div className="vg-panel vg-stack-sm" role="status">
-          <div className="vg-flex-between">
+        <div className="space-y-2 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-4 text-sm" role="status">
+          <div className="flex items-center justify-between gap-2">
             <strong>
               {batchProgress.active
                 ? `Scanning ${batchProgress.done} of ${batchProgress.total}: ${batchProgress.currentName}`
-                : `Completed batch scan of ${batchProgress.done} program(s)`}
+                : `Finished scanning ${batchProgress.done} program(s)`}
             </strong>
-            <span className="vg-mono vg-muted-sm">
+            <span className="vg-mono text-xs text-[var(--ui-muted)]">
               {batchProgress.total > 0 ? Math.round((batchProgress.done / batchProgress.total) * 100) : 0}%
             </span>
           </div>
-          <div className="vg-progress-track">
+          <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--ui-surface-2)]">
             <div
               className="vg-progress-fill"
               style={{
@@ -463,11 +538,11 @@ export function InstalledProgramsPanel({
       )}
 
       {filteredSorted.length === 0 ? (
-        <p className="vg-muted-sm ui-selectable-text">
-          No installed programs matched the current filter. Try clearing the search box or click Refresh list.
+        <p className="text-sm text-[var(--ui-muted)] ui-selectable-text">
+          No installed programs matched your search. Clear filters or click Refresh.
         </p>
       ) : groupedView ? (
-        <div className="vg-stack-sm">
+        <div className="space-y-3">
           {tierOrder.map((tier) => {
             const items = filteredSorted.filter((app) => {
               const rep = resultsByPath[app.executable_path];
@@ -478,13 +553,16 @@ export function InstalledProgramsPanel({
               return null;
             }
             const isOpen = expandedGroups[tier];
+            const style = tierBadgeStyle(tier);
             return (
-              <div key={tier} className="vg-accordion">
+              <div
+                key={tier}
+                className="overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)]"
+              >
                 <button
                   type="button"
                   data-testid="programs.group_header"
                   data-tier={tier}
-                  className="vg-accordion-header"
                   aria-expanded={isOpen}
                   title={`Expand or collapse ${tierLabel(tier)} section`}
                   onClick={(): void =>
@@ -493,26 +571,31 @@ export function InstalledProgramsPanel({
                       [tier]: !prev[tier],
                     }))
                   }
+                  className="flex w-full items-center justify-between border-0 bg-[var(--ui-surface-2)]/70 px-4 py-3 rounded-none"
                 >
-                  <span className="vg-toolbar">
-                    <strong>{tierLabel(tier)}</strong>
-                    <span className="vg-badge" data-tone={tierTone(tier)}>
+                  <span className="flex items-center gap-2">
+                    {isOpen ? (
+                      <ChevronDown className="h-4 w-4 text-[var(--ui-muted)]" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight className="h-4 w-4 text-[var(--ui-muted)]" aria-hidden="true" />
+                    )}
+                    <strong className="text-sm">{tierLabel(tier)}</strong>
+                    <span className="rounded-md px-2 py-0.5 text-xs font-semibold" style={style}>
                       {items.length}
                     </span>
                   </span>
-                  <span className="vg-muted-sm">{isOpen ? "Collapse" : "Expand"}</span>
                 </button>
                 <ExpandMorph open={isOpen}>
-                  <div className="vg-stack-sm vg-accordion-body">
-                    {items.map((app) => renderProgramRow(app))}
-                  </div>
+                  <div className="px-4">{items.map((app) => renderProgramRow(app))}</div>
                 </ExpandMorph>
               </div>
             );
           })}
         </div>
       ) : (
-        <div className="vg-stack-sm">{filteredSorted.map((app) => renderProgramRow(app))}</div>
+        <div className="rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4">
+          {filteredSorted.map((app) => renderProgramRow(app))}
+        </div>
       )}
     </div>
   );

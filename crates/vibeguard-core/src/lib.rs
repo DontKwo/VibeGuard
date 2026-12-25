@@ -8,10 +8,17 @@ pub mod parsers;
 pub mod repo;
 pub mod shortcut;
 pub mod types;
+pub mod url_scan;
 pub mod yara_engine;
 
 use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs::File;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::{BufReader, Read};
 use std::io::Cursor;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
@@ -50,6 +57,100 @@ impl Scanner {
             limits,
             yara,
         })
+    }
+
+    /// Scans a disk file of arbitrary size cleanly using buffered streaming hashes for very large binaries.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn scan_file_path(
+        &self,
+        name: &str,
+        path: &Path,
+        origin_hint: Option<String>,
+        previous_signers: &[String],
+    ) -> Result<ScanReport, String> {
+        let meta = std::fs::metadata(path)
+            .map_err(|err| format!("Failed inspecting '{}': {err}", path.display()))?;
+        const DIRECT_READ_THRESHOLD: u64 = 512 * 1024 * 1024;
+        if meta.len() <= DIRECT_READ_THRESHOLD && (meta.len() as usize) <= self.limits.max_file_bytes {
+            let bytes = std::fs::read(path)
+                .map_err(|err| format!("Failed reading '{}': {err}", path.display()))?;
+            return Ok(self.scan_bytes(name, &bytes, origin_hint, previous_signers));
+        }
+
+        // Very large binaries (> 512 MiB): stream full-file SHA-256 and BLAKE3, parse header slice,
+        // and scan via YARA-X file scanner so huge installers/ISOs never fail on size caps.
+        let file = File::open(path)
+            .map_err(|err| format!("Failed opening '{}': {err}", path.display()))?;
+        let mut reader = BufReader::with_capacity(1024 * 1024, file);
+        let mut sha_hasher = Sha256::new();
+        let mut blake_hasher = blake3::Hasher::new();
+        let mut prefix = Vec::with_capacity(64 * 1024 * 1024);
+        let mut chunk = vec![0u8; 1024 * 1024];
+        loop {
+            let read_n = reader
+                .read(&mut chunk)
+                .map_err(|err| format!("Failed streaming '{}': {err}", path.display()))?;
+            if read_n == 0 {
+                break;
+            }
+            let slice = &chunk[..read_n];
+            sha_hasher.update(slice);
+            blake_hasher.update(slice);
+            if prefix.len() < 64 * 1024 * 1024 {
+                let take = (64 * 1024 * 1024 - prefix.len()).min(read_n);
+                prefix.extend_from_slice(&slice[..take]);
+            }
+        }
+        let sha256 = hex::encode(sha_hasher.finalize());
+        let blake3 = blake_hasher.finalize().to_hex().to_string();
+        let detected_type = magic::detect_content_kind(name, &prefix);
+        let entropy = parsers::shannon_entropy(&prefix);
+        let mut findings = Vec::new();
+        let mut truncated_reason = None;
+        if let Err(err) = self.yara.scan_file(name, path, &mut findings) {
+            truncated_reason = Some(format!("Rule scan error: {err}"));
+        }
+        let binary_info = if matches!(
+            detected_type,
+            ContentKind::WindowsPe
+                | ContentKind::LinuxElf
+                | ContentKind::LinuxAppImage
+                | ContentKind::MacOsMachO
+        ) {
+            Some(parsers::inspect_native_binary(
+                name,
+                &prefix,
+                detected_type,
+                entropy,
+                &mut findings,
+            ))
+        } else {
+            None
+        };
+        let (verdict, reasons) =
+            compute_verdict(&findings, truncated_reason.as_deref(), detected_type);
+        Ok(ScanReport {
+            target_name: name.to_string(),
+            verdict,
+            reasons,
+            detected_type,
+            sha256,
+            blake3,
+            size_bytes: meta.len(),
+            entropy,
+            findings,
+            binary_info,
+            android_info: None,
+            truncated_reason,
+            engine_profile: self.profile,
+            origin_hint,
+            build_files_detected: Vec::new(),
+        })
+    }
+
+    /// Inspects an HTTP/HTTPS URL statically for deception and dangerous download patterns.
+    pub fn scan_url(&self, raw_url: &str) -> Result<ScanReport, String> {
+        url_scan::inspect_web_url(raw_url, self.profile)
     }
 
     /// Scans an in-memory file or container without executing it.

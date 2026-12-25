@@ -183,5 +183,9 @@ fn resolves_shortcuts_and_scans_resolved_target() {
     assert_eq!(report.verdict, Verdict::KnownMalicious);
     assert!(report.reasons.iter().any(|r| r.contains("Resolved link target:")));
 
+    let (vt_url, _) = vibeguard_platform::virustotal::direct_virustotal_web_url("https://example.com");
+    assert_eq!(vt_url, "https://www.virustotal.com/gui/url/aHR0cHM6Ly9leGFtcGxlLmNvbQ");
+    assert!(vibeguard_platform::elevation::open_external_url("javascript:alert(1)").is_err());
+
     let _ = std::fs::remove_dir_all(&dir);
 }

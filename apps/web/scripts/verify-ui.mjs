@@ -104,6 +104,42 @@ function loadHashMap() {
   return hashes;
 }
 
+const TAURI_MOCK_SCRIPT = `window.__TAURI_INTERNALS__ = {
+  invoke: async (cmd, args) => {
+    if (cmd === "scan_bytes_ipc") return { target_name: "note.txt", verdict: "no_threats_found", reasons: ["No threats"], detected_type: "plain_text", sha256: "0".repeat(64), blake3: "0".repeat(64), size_bytes: 5, entropy: 2.1, findings: [], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: null, build_files_detected: [] };
+    if (cmd === "scan_url_ipc") return { target_name: args?.url || "https://example.com", verdict: "no_threats_found", reasons: ["HTTPS URL inspected cleanly"], detected_type: "web_url", sha256: "c".repeat(64), blake3: "d".repeat(64), size_bytes: 19, entropy: 3.4, findings: [], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: args?.url || "https://example.com", build_files_detected: [] };
+    if (cmd === "scan_path_ipc") {
+      await new Promise((r) => setTimeout(r, 90));
+      return { target_name: "tool-runner.exe", verdict: "suspicious", reasons: ["Resolved link target: shortcuts/tool.lnk to tools/tool-runner.exe", "BIN_UNSIGNED"], detected_type: "windows_pe", sha256: "1".repeat(64), blake3: "2".repeat(64), size_bytes: 140086128, entropy: 6.1, findings: [{ id: "BIN_UNSIGNED", severity: "medium", category: "signature", title: "Unsigned executable", detail: "No Authenticode signature", path: "tool-runner.exe" }], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: "Shortcut shortcuts/tool.lnk to tools/tool-runner.exe", build_files_detected: [] };
+    }
+    if (cmd === "open_external_url_ipc") return null;
+    if (cmd === "get_capabilities_ipc") return { features: [{ feature: "Network Firewall", level: "full", reason: "Windows Defender Firewall" }] };
+    if (cmd === "list_network_rules_ipc") return [{ id: "rule-1", rule_name: "VibeGuard_rule-1", display_name: "Blocked ToolRunner", direction: "outbound", action: "block", enabled: true, program: "tools/tool-runner.exe", profile: "all", source: "windows_firewall", expires_at_unix: null, temporary_kind: "persistent" }];
+    if (cmd === "get_admin_snapshot_ipc") return { is_app_elevated: false, holders: [{ id: "pid-888", name: "admin-tool.exe", kind: "running_process", executable_path: "tools/admin-tool.exe", pid: 888, scope: "Running Elevated Process", detail: "PID 888 | tools/admin-tool.exe", is_critical: false, can_revoke: true, can_temp_grant: true, expires_at_unix: null, active_override: null }, { id: "layer-hkcu-demo", name: "Updater.exe", kind: "elevation_layer", executable_path: "tools/updater.exe", pid: null, scope: "HKCU Always Run as Admin", detail: "tools/updater.exe (~ RUNASADMIN)", is_critical: false, can_revoke: true, can_temp_grant: true, expires_at_unix: null, active_override: null }, { id: "adm-grant-1", name: "TempTool.exe", kind: "admin_grant", executable_path: "tools/temp-tool.exe", pid: null, scope: "Temporary Admin Grant", detail: "elevation_layer|HKCU", is_critical: false, can_revoke: true, can_temp_grant: false, expires_at_unix: 1900000000, active_override: "admin_grant" }], startup: [{ name: "DemoSvc", source: "HKLM", command: "tools/demo.exe", runs_elevated: true }], remediation_note: "ok" };
+    if (cmd === "revoke_admin_holder_ipc") return "Revoked admin privilege.";
+    if (cmd === "restore_admin_holder_ipc") return "Restored admin privilege.";
+    if (cmd === "grant_admin_temp_ipc") return "Granted temporary admin rights.";
+    if (cmd === "request_app_elevation_ipc") return null;
+    if (cmd === "apply_network_block_ipc") return "Applied Windows Firewall block rule.";
+    if (cmd === "apply_temp_allow_ipc") return "Paused 1 block rule(s) temporarily.";
+    if (cmd === "toggle_os_firewall_rule_ipc") return "Toggled firewall rule.";
+    if (cmd === "remove_os_firewall_rule_ipc") return "Removed firewall rule.";
+    if (cmd === "get_sandbox_info_ipc") return { strength: "app_container_restricted", presets: [] };
+    if (cmd === "list_installed_apps_ipc") return [{ name: "ToolRunner", executable_path: "tools/tool-runner.exe", source: "Start Menu", resolved_via: "StartMenu/ToolRunner.lnk" }, { name: "SlowRunner", executable_path: "tools/slow-runner.exe", source: "ProgramFiles", resolved_via: null }];
+    if (cmd === "list_sandbox_apps_ipc") return [{ id: "app-1", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "build_repo", allow_network: true, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, memory_limit_mb: 512, time_limit_secs: 300, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: false, enabled: true }];
+    if (cmd === "save_sandbox_app_ipc") return { rule: { id: "app-1", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "build_repo", allow_network: true, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, memory_limit_mb: 512, time_limit_secs: 300, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: false, enabled: true }, status_note: "Wrapper created" };
+    if (cmd === "get_vt_api_key_ipc") return null;
+    if (cmd === "pick_executable_ipc") return "tools/tool-runner.exe";
+    if (cmd === "pick_scan_target_ipc") return "Desktop/ToolRunner.lnk";
+    if (cmd === "check_virustotal_ipc") return { sha256: "0".repeat(64), report_url: "https://www.virustotal.com/gui/file/" + "0".repeat(64), upload_url: "https://www.virustotal.com/gui/", status: "not_found", malicious_count: 0, suspicious_count: 0, undetected_count: 0, harmless_count: 0, flagged_vendors: [], meaningful_name: null, summary: "Not found", instructions: "ok" };
+    if (cmd === "check_virustotal_url_ipc") return { sha256: "aHR0cHM6Ly9leGFtcGxlLmNvbQ", report_url: "https://www.virustotal.com/gui/url/aHR0cHM6Ly9leGFtcGxlLmNvbQ", upload_url: "https://www.virustotal.com/gui/", status: "ok", malicious_count: 0, suspicious_count: 0, undetected_count: 85, harmless_count: 7, flagged_vendors: [], meaningful_name: "https://example.com", summary: "0 malicious, 0 suspicious out of 92 VirusTotal engines.", instructions: "ok" };
+    if (cmd === "get_extras_snapshot_ipc") return { downloads_dir: "Downloads", downloads_file_count: 1, quarantine: [{ id: "q1", original_path: "Downloads/bad.exe", vault_path: "vault/q1.vgvault", sha256: "a".repeat(64), quarantined_at_unix: 1000, reason: "Suspicious" }] };
+    if (cmd === "quarantine_file_ipc") return { id: "q2", original_path: "Downloads/sample.exe", vault_path: "vault/q2.vgvault", sha256: "b".repeat(64), quarantined_at_unix: 1001, reason: "Manual" };
+    if (cmd === "restore_quarantine_ipc") return "Downloads/bad.exe";
+    return 1;
+  }
+};`;
+
 async function runWithPlaywright(chromium, outDir, hashes) {
   const browser = await chromium.launch();
   const interactions = [];
@@ -138,17 +174,16 @@ async function runWithPlaywright(chromium, outDir, hashes) {
   await page.goto("http://127.0.0.1:4173/", { waitUntil: "networkidle" });
   await page.screenshot({ path: path.join(outDir, "01_desktop_main.png"), fullPage: false });
 
-  await recordClick(page, "scan.repo_submit");
-  await page.getByTestId("scan.repo_input").fill("https://github.com/DontKwo/VibeGuard");
-  pushInteraction("scan.repo_input", "keyboard", "enabled", 5);
+  await recordClick(page, "scan.omnibar_submit");
+  await page.getByTestId("scan.omnibar_input").fill("https://example.com");
+  pushInteraction("scan.omnibar_input", "keyboard", "enabled", 5);
   await recordClick(page, "more.toggle");
   await recordClick(page, "nav.network");
   await recordClick(page, "browser.open_downloads");
   await recordClick(page, "dialog.close");
-  await recordClick(page, "nav.processes");
   await recordClick(page, "nav.admin");
   await recordClick(page, "nav.sandbox");
-  await recordClick(page, "nav.extras");
+  await recordClick(page, "nav.quarantine");
   await recordClick(page, "nav.check");
   await recordClick(page, "downloads.open");
   await recordClick(page, "dialog.close");
@@ -262,9 +297,16 @@ async function runWithCdp(chromePath, outDir, hashes) {
       pushInteraction(id, "keyboard", "enabled", Date.now() - t0);
     };
 
-    // Exercise disabled scan.repo_submit before typing, then test live WASM EICAR scan.
-    await clickId("scan.repo_submit");
-    await typeId("scan.repo_input", "https://github.com/DontKwo/VibeGuard");
+    await clickId("scan.omnibar_submit");
+    await typeId("scan.omnibar_input", "https://example.com");
+    await clickId("scan.omnibar_submit");
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const hasSubmitUrl = await cdp.evalJs(`Boolean(document.querySelector('[data-testid="virustotal.submit_url_btn"]'))`);
+    if (hasSubmitUrl) {
+      await clickId("virustotal.submit_url_btn");
+      await clickId("virustotal.report_link");
+    }
+
     await cdp.evalJs(`(() => {
       const input = document.querySelector('[data-testid="scan.file_input"]');
       const eicar = "X5O!P%@AP[4\\\\PZX54(P^)7CC)7}$EICAR" + "-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
@@ -276,7 +318,7 @@ async function runWithCdp(chromePath, outDir, hashes) {
       return true;
     })()`);
     pushInteraction("scan.file_input", "mouse", "enabled", 45);
-    await new Promise((resolve) => setTimeout(resolve, 1400));
+    await new Promise((resolve) => setTimeout(resolve, 1200));
 
     const verdictText = await cdp.evalJs(
       `document.querySelector('[data-testid="report.verdict"]')?.textContent || ""`,
@@ -289,14 +331,12 @@ async function runWithCdp(chromePath, outDir, hashes) {
     fs.writeFileSync(path.join(outDir, "01_desktop_main.png"), Buffer.from(desktopDark.data, "base64"));
 
     await clickId("virustotal.check_btn");
-    await clickId("virustotal.report_link");
     await clickId("vt.save_key_btn");
     await typeId("vt.api_key_input", "demo-vt-key");
 
     await cdp.evalJs(`(() => {
-      const btn = document.querySelector('[data-testid="scan.folder_btn"]');
       const finput = document.querySelector('[data-testid="scan.folder_input"]');
-      if (!btn || !finput) return false;
+      if (!finput) return false;
       const f = new File(["hello"], "note.txt", { type: "text/plain" });
       const dt = new DataTransfer();
       dt.items.add(f);
@@ -309,7 +349,7 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await new Promise((resolve) => setTimeout(resolve, 400));
 
     for (const id of [
-      "scan.browse_file_btn",
+      "scan.browse_btn",
       "report.toggle_details",
       "report.toggle_details",
       "report.export_json",
@@ -322,10 +362,9 @@ async function runWithCdp(chromePath, outDir, hashes) {
       "nav.network",
       "browser.open_downloads",
       "dialog.close",
-      "nav.processes",
       "nav.admin",
       "nav.sandbox",
-      "nav.extras",
+      "nav.quarantine",
       "nav.check",
       "downloads.open",
     ]) {
@@ -367,7 +406,7 @@ async function runWithCdp(chromePath, outDir, hashes) {
           issues.push("missing_tooltip:" + (el.getAttribute("data-testid") || el.textContent));
         }
       });
-      document.querySelectorAll("button, a, input:not(.ui-file-input)").forEach((el) => {
+      document.querySelectorAll("button, a, input:not(.ui-file-input):not([type='checkbox'])").forEach((el) => {
         const style = window.getComputedStyle(el);
         if (style.display === "none") return;
         const rect = el.getBoundingClientRect();
@@ -385,34 +424,15 @@ async function runWithCdp(chromePath, outDir, hashes) {
     const mobileLight = await cdp.call("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(path.join(outDir, "02_android_main.png"), Buffer.from(mobileLight.data, "base64"));
 
-    // Pass 2: verify Tauri desktop control surfaces via mock __TAURI_INTERNALS__.
+    // Pass 2: verify Desktop Tauri controls via mock __TAURI_INTERNALS__.
     await cdp.call("Page.addScriptToEvaluateOnNewDocument", {
-      source: `window.__TAURI_INTERNALS__ = {
-        invoke: async (cmd, args) => {
-          if (cmd === "scan_bytes_ipc") return { target_name: "note.txt", verdict: "no_threats_found", reasons: ["No threats"], detected_type: "plain_text", sha256: "0".repeat(64), blake3: "0".repeat(64), size_bytes: 5, entropy: 2.1, findings: [], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: null, build_files_detected: [] };
-          if (cmd === "scan_path_ipc") {
-            await new Promise((r) => setTimeout(r, 120));
-            return { target_name: "tool-runner.exe", verdict: "suspicious", reasons: ["Resolved link target: shortcuts/tool.lnk -> tools/tool-runner.exe", "BIN_UNSIGNED"], detected_type: "windows_pe", sha256: "1".repeat(64), blake3: "2".repeat(64), size_bytes: 1024, entropy: 6.1, findings: [{ id: "BIN_UNSIGNED", severity: "medium", category: "signature", title: "Unsigned executable", detail: "No Authenticode signature", path: "tool-runner.exe" }], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: "Shortcut shortcuts/tool.lnk -> tools/tool-runner.exe", build_files_detected: [] };
-          }
-          if (cmd === "get_capabilities_ipc") return { features: [{ feature: "Network", level: "full", reason: "WFP" }] };
-          if (cmd === "list_processes_ipc") return { processes: [{ pid: 999, ppid: 4, name: "demo", exe_path: null, publisher: null, is_elevated: false, is_critical: false }], groups: [{ group_id: "g1", label: "demo", match_basis: "folder", name_hint_only: false, pids: [999] }], tree: [{ pid: 4, name: "System", is_critical: true, children: [{ pid: 999, name: "demo", is_critical: false, children: [] }] }] };
-          if (cmd === "preview_group_action_ipc") return { action: "stop", target_pids: [999], skipped_critical_pids: [4] };
-          if (cmd === "list_network_rules_ipc") return [{ id: "rule-1", kind: "network", target: "tools/sample_app.exe", action: "block", medium: "wifi", expires_at_unix: null, active: true, note: "Applied" }];
-          if (cmd === "get_admin_snapshot_ipc") return { elevated: [{ pid: 888, ppid: 4, name: "admin-tool.exe", exe_path: "tools/admin-tool.exe", publisher: null, is_elevated: true, is_critical: false }], startup: [], remediation_note: "ok" };
-          if (cmd === "get_sandbox_info_ipc") return { strength: "app_container_restricted", presets: [] };
-          if (cmd === "list_installed_apps_ipc") return [{ name: "ToolRunner", executable_path: "tools/tool-runner.exe", source: "Start Menu", resolved_via: "StartMenu/ToolRunner.lnk" }, { name: "SlowRunner", executable_path: "tools/slow-runner.exe", source: "ProgramFiles", resolved_via: null }];
-          if (cmd === "list_sandbox_apps_ipc") return [{ id: "app-1", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "build_repo", allow_network: true, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, memory_limit_mb: 512, time_limit_secs: 300, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: false, enabled: true }];
-          if (cmd === "save_sandbox_app_ipc") return { rule: { id: "app-1", app_name: "ToolRunner", executable_path: "tools/tool-runner.exe", preset: "build_repo", allow_network: true, allow_camera_mic: false, allow_clipboard: false, allow_child_processes: false, memory_limit_mb: 512, time_limit_secs: 300, shared_folder: null, wrapper_path: "wrappers/app-1.cmd", desktop_shortcut_path: null, ifeo_intercept_enabled: false, enabled: true }, status_note: "Wrapper created" };
-          if (cmd === "get_vt_api_key_ipc") return null;
-          if (cmd === "pick_executable_ipc") return "tools/tool-runner.exe";
-          if (cmd === "pick_scan_target_ipc") return "Desktop/ToolRunner.lnk";
-          if (cmd === "check_virustotal_ipc") return { sha256: "0".repeat(64), report_url: "https://www.virustotal.com/gui/file/" + "0".repeat(64), upload_url: "https://www.virustotal.com/gui/", status: "not_found", malicious_count: 0, suspicious_count: 0, undetected_count: 0, harmless_count: 0, flagged_vendors: [], meaningful_name: null, summary: "Not found", instructions: "ok" };
-          if (cmd === "get_extras_snapshot_ipc") return { downloads_dir: "Downloads", downloads_file_count: 1, quarantine: [{ id: "q1", original_path: "Downloads/bad.exe", vault_path: "vault/q1.vgvault", sha256: "a".repeat(64), quarantined_at_unix: 1000, reason: "Suspicious" }] };
-          if (cmd === "quarantine_file_ipc") return { id: "q2", original_path: "Downloads/sample.exe", vault_path: "vault/q2.vgvault", sha256: "b".repeat(64), quarantined_at_unix: 1001, reason: "Manual" };
-          if (cmd === "restore_quarantine_ipc") return "Downloads/bad.exe";
-          return 1;
-        }
-      };`,
+      source: TAURI_MOCK_SCRIPT,
+    });
+    await cdp.call("Emulation.setDeviceMetricsOverride", {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
     });
     await cdp.call("Page.reload");
     await new Promise((resolve) => setTimeout(resolve, 700));
@@ -420,11 +440,24 @@ async function runWithCdp(chromePath, outDir, hashes) {
     if (hasRedownloadInDesktop) {
       throw new Error("Desktop app must not show a redownload button");
     }
+    const singleFileSelectors = await cdp.evalJs(`document.querySelectorAll('[data-testid="scan.browse_btn"]').length`);
+    if (singleFileSelectors !== 1) {
+      throw new Error(`Expected exactly 1 file selector button on main screen, got ${singleFileSelectors}`);
+    }
+
     await clickId("header.undo_all");
-    await clickId("scan.path_browse");
-    await typeId("scan.path_input", "Desktop/ToolRunner.lnk");
-    await clickId("scan.path_submit");
+    await typeId("scan.omnibar_input", "https://example.com");
+    await clickId("scan.omnibar_submit");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await clickId("virustotal.submit_url_btn");
+    await clickId("virustotal.report_link");
+    await typeId("scan.omnibar_input", "Desktop/ToolRunner.lnk");
+    await clickId("scan.omnibar_submit");
     await new Promise((resolve) => setTimeout(resolve, 250));
+    await clickId("report.copy_sha256");
+    await clickId("virustotal.check_btn");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await clickId("virustotal.upload_btn");
     await clickId("report.sandbox_btn");
     await clickId("nav.check");
     await clickId("report.block_net_btn");
@@ -436,11 +469,13 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await new Promise((resolve) => setTimeout(resolve, 200));
     await typeId("programs.search", "Tool");
     await typeId("programs.filter", "all");
+    await clickId("programs.use_vt");
     await clickId("programs.select_all");
     await clickId("programs.select_item");
     await clickId("programs.select_item");
     await clickId("programs.scan_selected");
     await new Promise((resolve) => setTimeout(resolve, 250));
+    await clickId("programs.vt_link");
     await clickId("programs.scan_one");
     await new Promise((resolve) => setTimeout(resolve, 200));
     await typeId("programs.search", "");
@@ -461,52 +496,51 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await clickId("programs.refresh");
     await clickId("programs.open_dossier");
 
-    await cdp.evalJs(`(() => {
-      const input = document.querySelector('[data-testid="scan.file_input"]');
-      const f = new File(["hello"], "note.txt", { type: "text/plain" });
-      const dt = new DataTransfer();
-      dt.items.add(f);
-      input.files = dt.files;
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-      return true;
-    })()`);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    await clickId("virustotal.check_btn");
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    await clickId("virustotal.upload_btn");
     await clickId("nav.network");
     await new Promise((resolve) => setTimeout(resolve, 150));
+    await typeId("net.program_search", "Tool");
+    await typeId("net.installed_select", "tools/tool-runner.exe");
     await clickId("net.browse_btn");
-    await clickId("net.apply_block");
-    await typeId("net.app_input", "sample_app.exe");
+    await typeId("net.app_input", "tools/tool-runner.exe");
     await typeId("net.medium_select", "wifi");
     await typeId("net.duration_select", "600");
+    await clickId("net.temp_block");
+    await clickId("net.temp_allow");
     await clickId("net.apply_block");
+    await typeId("net.rule_search", "Tool");
+    await typeId("net.rule_filter", "all");
+    await clickId("net.rule_temp_allow");
+    await clickId("net.toggle_rule");
     await clickId("net.clear_rule");
+    await clickId("net.refresh");
     await clickId("net.panic_btn");
     await clickId("confirm.proceed");
     await clickId("net.undo_all");
-    await clickId("nav.processes");
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    await typeId("proc.search", "demo");
-    await clickId("proc.view_toggle");
-    await clickId("proc.tree_toggle");
-    await clickId("proc.view_toggle");
-    await clickId("proc.refresh");
-    await clickId("proc.freeze_btn");
-    await clickId("confirm.proceed");
-    await clickId("proc.resume_btn");
-    await clickId("proc.stop_btn");
-    await clickId("confirm.proceed");
+
     await clickId("nav.admin");
     await new Promise((resolve) => setTimeout(resolve, 200));
+    await clickId("admin.elevate");
     await clickId("admin.refresh");
+    await typeId("admin.program_search", "Tool");
+    await typeId("admin.installed_select", "tools/tool-runner.exe");
+    await clickId("admin.grant_browse");
+    await typeId("admin.grant_input", "tools/tool-runner.exe");
+    await typeId("admin.grant_duration", "600");
+    await clickId("admin.launch_elevated");
+    await clickId("admin.grant_btn");
+    await typeId("admin.revoke_duration", "3600");
+    await typeId("admin.holder_search", "");
+    await clickId("admin.restore_btn");
+    await clickId("admin.revoke_btn");
+    await clickId("admin.temp_revoke_btn");
     await clickId("admin.freeze_btn");
     await clickId("confirm.proceed");
     await clickId("admin.stop_btn");
     await clickId("confirm.proceed");
+
     await clickId("nav.sandbox");
     await new Promise((resolve) => setTimeout(resolve, 200));
+    await typeId("sandbox.app_search", "Tool");
     await clickId("sandbox.browse_btn");
     await typeId("sandbox.installed_select", "tools/tool-runner.exe");
     await typeId("sandbox.app_name", "ToolRunner");
@@ -521,17 +555,15 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await clickId("sandbox.save_rule_btn");
     await clickId("sandbox.rule_launch");
     await clickId("sandbox.rule_remove");
-    await clickId("sandbox.launch_btn");
-    await clickId("nav.extras");
+
+    await clickId("nav.quarantine");
     await new Promise((resolve) => setTimeout(resolve, 200));
-    await clickId("extras.refresh");
-    await clickId("extras.quarantine_browse");
-    await typeId("extras.quarantine_input", "Downloads/sample.exe");
-    await clickId("extras.quarantine_btn");
-    await clickId("extras.restore_btn");
-    await clickId("extras.scan_downloads");
-    await clickId("nav.extras");
-    await clickId("extras.undo_all");
+    await clickId("quarantine.refresh");
+    await clickId("quarantine.browse_btn");
+    await typeId("quarantine.file_input", "Downloads/sample.exe");
+    await clickId("quarantine.add_btn");
+    await clickId("quarantine.restore_btn");
+    await clickId("quarantine.scan_downloads");
 
     await cdp.call("Browser.close");
     cdp.close();

@@ -327,9 +327,6 @@ pub fn scan_disk_target(scanner: &Scanner, raw_path: &Path) -> Result<ScanReport
             .unwrap_or_else(|| resolved.resolved_path.to_string_lossy().into_owned());
         scanner.scan_virtual_tree(&name, &entries, read_download_origin(&resolved.original_path))
     } else {
-        let bytes = std::fs::read(&resolved.resolved_path).map_err(|err| {
-            format!("Failed reading '{}': {err}", resolved.resolved_path.display())
-        })?;
         let origin = read_download_origin(&resolved.resolved_path)
             .or_else(|| read_download_origin(&resolved.original_path));
         let name = resolved
@@ -337,7 +334,7 @@ pub fn scan_disk_target(scanner: &Scanner, raw_path: &Path) -> Result<ScanReport
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| resolved.resolved_path.to_string_lossy().into_owned());
-        scanner.scan_bytes(&name, &bytes, origin, &[])
+        scanner.scan_file_path(&name, &resolved.resolved_path, origin, &[])?
     };
 
     if !extra_shortcut_findings.is_empty() {

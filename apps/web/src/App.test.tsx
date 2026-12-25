@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import { sortProgramsBySeverity } from "./components/InstalledProgramsPanel";
 import { parseGitHubRepoUrl } from "./lib/githubFetch";
 import { formatReportMarkdown } from "./lib/reportExport";
-import { buildVirusTotalFileUrl, buildVirusTotalSearchUrl } from "./lib/virustotal";
+import {
+  buildVirusTotalFileUrl,
+  buildVirusTotalSearchUrl,
+  buildVirusTotalUrlReportLink,
+  encodeVirusTotalUrlId,
+} from "./lib/virustotal";
 import { NATIVE_DOWNLOAD_LINKS, UI_STRINGS } from "./strings";
 import type { InstalledAppCandidate, ScanReport } from "./types";
 
@@ -27,7 +32,7 @@ describe("VibeGuard browser helpers", () => {
     expect(values.some((label) => label.toLowerCase().includes("safe"))).toBe(false);
   });
 
-  it("formats Markdown reports cleanly", () => {
+  it("formats Markdown reports cleanly for files and URLs", () => {
     const report: ScanReport = {
       target_name: "sample.apk",
       verdict: "suspicious",
@@ -58,19 +63,33 @@ describe("VibeGuard browser helpers", () => {
     expect(md).toContain("# VibeGuard Scan Report: sample.apk");
     expect(md).toContain("Suspicious");
     expect(md).toContain("https://www.virustotal.com/gui/file/abc");
+
+    const urlReport: ScanReport = {
+      ...report,
+      target_name: "https://example.com",
+      detected_type: "web_url",
+      verdict: "no_threats_found",
+    };
+    const urlMd = formatReportMarkdown(urlReport);
+    expect(urlMd).toContain("https://www.virustotal.com/gui/url/aHR0cHM6Ly9leGFtcGxlLmNvbQ");
   });
 
-  it("generates direct VirusTotal file and search links", () => {
+  it("generates direct VirusTotal file and URL links matching v3 encoding", () => {
     expect(buildVirusTotalFileUrl("ABCD")).toBe("https://www.virustotal.com/gui/file/abcd");
-    expect(buildVirusTotalSearchUrl("https://github.com/DontKwo/VibeGuard")).toBe(
-      "https://www.virustotal.com/gui/search/https%3A%2F%2Fgithub.com%2FDontKwo%2FVibeGuard",
+    expect(encodeVirusTotalUrlId("https://example.com")).toBe("aHR0cHM6Ly9leGFtcGxlLmNvbQ");
+    expect(buildVirusTotalUrlReportLink("https://example.com")).toBe(
+      "https://www.virustotal.com/gui/url/aHR0cHM6Ly9leGFtcGxlLmNvbQ",
+    );
+    expect(buildVirusTotalSearchUrl("https://github.com/DontKwo/VibeGuard")).toContain(
+      "https://www.virustotal.com/gui/url/",
     );
   });
 
-  it("includes Browser Web edition in download/access links and per-page guides", () => {
+  it("includes Browser Web edition, per-page guides, tooltips, and concise navigation tabs", () => {
     expect(NATIVE_DOWNLOAD_LINKS.some((entry) => entry.platform.includes("Browser"))).toBe(true);
     expect(Object.values(UI_STRINGS.pageGuides).every((text) => text.startsWith("How to use:"))).toBe(true);
     expect(Object.values(UI_STRINGS.tooltips).every((text) => text.trim().length >= 12)).toBe(true);
+    expect(Object.keys(UI_STRINGS.tabs)).toEqual(["check", "network", "admin", "sandbox", "quarantine"]);
   });
 
   it("sorts installed programs strictly by verdict severity", () => {

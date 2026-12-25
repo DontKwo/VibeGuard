@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,6 +22,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -93,6 +95,17 @@ class MainActivity : ComponentActivity() {
                 },
                 onApplyVpn = { requestAndStartVpn() },
                 onStopVpn = { stopVpnFirewall() },
+                onOpenUrl = { url ->
+                    val trimmed = url.trim()
+                    if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                        val id = Base64.encodeToString(
+                            trimmed.toByteArray(Charsets.UTF_8),
+                            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
+                        )
+                        val vtIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.virustotal.com/gui/url/$id"))
+                        startActivity(vtIntent)
+                    }
+                },
             )
         }
     }
@@ -142,10 +155,12 @@ fun VibeGuardAndroidScreen(
     onToggleBlock: (String) -> Unit,
     onApplyVpn: () -> Unit,
     onStopVpn: () -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
     var darkTheme by remember { mutableStateOf(true) }
     var tabIndex by remember { mutableStateOf(0) }
     var pulseConfirmed by remember { mutableStateOf(false) }
+    var urlInput by remember { mutableStateOf("") }
 
     MaterialTheme(colorScheme = vibeGuardColorScheme(darkTheme)) {
         Surface(modifier = Modifier.fillMaxSize()) {
@@ -193,15 +208,32 @@ fun VibeGuardAndroidScreen(
                             Text(AndroidUiStrings.CHECK_GUIDE, style = MaterialTheme.typography.bodySmall)
                         }
                         Spacer(modifier = Modifier.height(MotionThemeTokens.SpacingSmall))
-                        ConfirmPulseBox(confirmed = pulseConfirmed, onResetPulse = { pulseConfirmed = false }) {
-                            Button(
-                                modifier = Modifier.testTag("scan.pick_apk"),
-                                onClick = {
-                                    pulseConfirmed = true
-                                    onPickApk()
-                                },
+                        OutlinedTextField(
+                            value = urlInput,
+                            onValueChange = { urlInput = it },
+                            label = { Text("Check URL on VirusTotal") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("scan.url_input"),
+                        )
+                        Spacer(modifier = Modifier.height(MotionThemeTokens.SpacingSmall))
+                        Row(horizontalArrangement = Arrangement.spacedBy(MotionThemeTokens.SpacingSmall)) {
+                            ConfirmPulseBox(confirmed = pulseConfirmed, onResetPulse = { pulseConfirmed = false }) {
+                                Button(
+                                    modifier = Modifier.testTag("scan.pick_apk"),
+                                    onClick = {
+                                        pulseConfirmed = true
+                                        onPickApk()
+                                    },
+                                ) {
+                                    Text(AndroidUiStrings.PICK_APK)
+                                }
+                            }
+                            OutlinedButton(
+                                modifier = Modifier.testTag("scan.open_vt_url"),
+                                enabled = urlInput.trim().startsWith("http", ignoreCase = true),
+                                onClick = { onOpenUrl(urlInput) },
                             ) {
-                                Text(AndroidUiStrings.PICK_APK)
+                                Text("Open VT URL")
                             }
                         }
                         Spacer(modifier = Modifier.height(MotionThemeTokens.SpacingMedium))

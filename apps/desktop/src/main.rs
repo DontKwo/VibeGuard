@@ -1,14 +1,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::collections::HashMap;
 use std::process::ExitCode;
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use vibeguard_core::Scanner;
 use vibeguard_core::types::{EngineProfile, ScanLimits, ScanReport, Verdict, VirtualEntry};
-use vibeguard_platform::admin_ctrl::{elevated_processes, list_startup_entries, running_elevation_remediation};
-use vibeguard_platform::network::{apply_network_block, clear_network_block, set_panic_lockdown};
+use vibeguard_platform::admin_ctrl::{
+    AdminHolderEntry, current_elevation_status, discover_admin_holders, grant_admin_privilege,
+    list_startup_entries, restore_admin_privilege, revoke_admin_privilege,
+    running_elevation_remediation,
+};
+use vibeguard_platform::elevation::{
+    open_external_url, relaunch_self_elevated, try_dispatch_privileged_op,
+};
+use vibeguard_platform::network::{
+    SystemFirewallRule, apply_network_block, apply_temporary_allow_for_app, clear_network_block,
+    discover_system_firewall_rules, remove_os_firewall_rule, restore_disabled_block_rules,
+    set_os_firewall_rule_enabled, set_panic_lockdown,
+};
 use vibeguard_platform::process_ctrl::{
     GroupActionPreview, ProcessTreeNode, build_process_tree, mutate_process_group,
     preview_group_action,
@@ -20,7 +31,9 @@ use vibeguard_platform::sandbox::{
     pick_executable_file, pick_scan_target_file, remove_sandbox_rule_artifacts,
     set_windows_ifeo_debugger, try_dispatch_sandbox_cli,
 };
-use vibeguard_platform::virustotal::{VirusTotalReview, lookup_virustotal_hash};
+use vibeguard_platform::virustotal::{
+    VirusTotalReview, lookup_virustotal_hash, lookup_virustotal_url,
+};
 use vibeguard_platform::watchers::{capture_directory_snapshot, default_downloads_dir};
 use vibeguard_platform::{
     PlatformCapabilities, ProcessEntry, ProcessGroup, SandboxPreset, StartupEntry,
@@ -40,7 +53,8 @@ struct ProcessSnapshot {
 
 #[derive(Serialize)]
 struct AdminSnapshot {
-    elevated: Vec<ProcessEntry>,
+    is_app_elevated: bool,
+    holders: Vec<AdminHolderEntry>,
     startup: Vec<StartupEntry>,
     remediation_note: String,
 }
@@ -64,6 +78,51 @@ struct JsVirtualFile {
     data: Vec<u8>,
 }
 
+#[derive(Serialize)]
+struct SavedSandboxAppResult {
+    rule: SandboxAppRule,
+    status_note: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SaveSandboxAppInput {
+    id: String,
+    app_name: String,
+    executable_path: String,
+    preset: String,
+    allow_network: bool,
+    allow_camera_mic: bool,
+    allow_clipboard: bool,
+    allow_child_processes: bool,
+    memory_limit_mb: u64,
+    time_limit_secs: Option<u64>,
+    shared_folder: Option<String>,
+    create_desktop_shortcut: bool,
+    try_ifeo_intercept: bool,
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn open_policy_store() -> Result<PolicyStore, String> {
+    PolicyStore::open(&default_state_dir().join("vibeguard.db"))
+}
+
+fn resolve_saved_vt_key(api_key: Option<String>) -> Option<String> {
+    api_key
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .or_else(|| {
+            open_policy_store()
+                .ok()
+                .and_then(|s| s.get_setting("vt_api_key").ok().flatten())
+        })
+}
+
 #[tauri::command]
 fn scan_bytes_ipc(name: String, bytes: Vec<u8>, path_hint: Option<String>) -> Result<ScanReport, String> {
     let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default())?;
@@ -84,6 +143,12 @@ async fn scan_path_ipc(path: String) -> Result<ScanReport, String> {
 }
 
 #[tauri::command]
+fn scan_url_ipc(url: String) -> Result<ScanReport, String> {
+    let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default())?;
+    scanner.scan_url(&url)
+}
+
+#[tauri::command]
 fn scan_tree_ipc(root_name: String, entries: Vec<JsVirtualFile>) -> Result<ScanReport, String> {
     let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default())?;
     let converted: Vec<VirtualEntry> = entries
@@ -94,6 +159,11 @@ fn scan_tree_ipc(root_name: String, entries: Vec<JsVirtualFile>) -> Result<ScanR
         })
         .collect();
     Ok(scanner.scan_virtual_tree(&root_name, &converted, None))
+}
+
+#[tauri::command]
+fn open_external_url_ipc(url: String) -> Result<(), String> {
+    open_external_url(&url)
 }
 
 #[tauri::command]
@@ -124,134 +194,271 @@ fn mutate_group_ipc(action: String, pids: Vec<u32>) -> Result<usize, String> {
     mutate_process_group(&action, &pids)
 }
 
-#[derive(Serialize)]
-struct SavedSandboxAppResult {
-    rule: SandboxAppRule,
-    status_note: String,
-}
-
-#[derive(serde::Deserialize)]
-struct SaveSandboxAppInput {
-    id: String,
-    app_name: String,
-    executable_path: String,
-    preset: String,
-    allow_network: bool,
-    allow_camera_mic: bool,
-    allow_clipboard: bool,
-    allow_child_processes: bool,
-    memory_limit_mb: u64,
-    time_limit_secs: Option<u64>,
-    shared_folder: Option<String>,
-    create_desktop_shortcut: bool,
-    try_ifeo_intercept: bool,
-}
-
 #[tauri::command]
-fn apply_network_block_ipc(
+async fn apply_network_block_ipc(
     rule_id: String,
     app_path: String,
     medium: NetworkMedium,
     duration_secs: Option<u64>,
 ) -> Result<String, String> {
-    let resolved_path = resolve_target_executable_string(&app_path);
-    let msg = apply_network_block(&rule_id, &resolved_path, medium)?;
-    let now_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let expires_at_unix = duration_secs.map(|secs| now_unix.saturating_add(secs as i64));
-    let db_path = default_state_dir().join("vibeguard.db");
-    let store = PolicyStore::open(&db_path)?;
-    store.upsert_rule(&TimedRuleRecord {
-        id: rule_id.clone(),
-        kind: "network".to_string(),
-        target: resolved_path,
-        action: "block".to_string(),
-        medium,
-        expires_at_unix,
-        active: true,
-        note: msg.clone(),
-    })?;
-    if let Some(secs) = duration_secs {
-        let rule_clone = rule_id;
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(secs));
-            let _ = clear_network_block(&rule_clone);
-            if let Ok(bg_store) = PolicyStore::open(&default_state_dir().join("vibeguard.db"))
-                && let Ok(rules) = bg_store.list_rules_by_kind("network")
-                && let Some(mut item) = rules.into_iter().find(|r| r.id == rule_clone)
-            {
-                item.active = false;
-                let _ = bg_store.upsert_rule(&item);
-            }
-        });
-    }
-    Ok(msg)
-}
-
-#[tauri::command]
-fn list_network_rules_ipc() -> Result<Vec<TimedRuleRecord>, String> {
-    let db_path = default_state_dir().join("vibeguard.db");
-    let store = PolicyStore::open(&db_path)?;
-    let now_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let _ = store.reconcile_rules(now_unix);
-    store.list_rules_by_kind("network")
-}
-
-#[tauri::command]
-fn clear_network_block_ipc(rule_id: String) -> Result<String, String> {
-    let msg = clear_network_block(&rule_id)?;
-    let db_path = default_state_dir().join("vibeguard.db");
-    if let Ok(store) = PolicyStore::open(&db_path) {
-        let _ = store.upsert_rule(&TimedRuleRecord {
-            id: rule_id,
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved_path = resolve_target_executable_string(&app_path);
+        let msg = apply_network_block(&rule_id, &resolved_path, medium)?;
+        let expires_at_unix = duration_secs.map(|secs| now_unix_secs().saturating_add(secs as i64));
+        let store = open_policy_store()?;
+        store.upsert_rule(&TimedRuleRecord {
+            id: rule_id.clone(),
             kind: "network".to_string(),
-            target: String::new(),
+            target: resolved_path,
             action: "block".to_string(),
-            medium: NetworkMedium::All,
-            expires_at_unix: None,
-            active: false,
+            medium,
+            expires_at_unix,
+            active: true,
             note: msg.clone(),
-        });
-    }
-    Ok(msg)
+        })?;
+        if let Some(secs) = duration_secs {
+            let rule_clone = rule_id;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                let _ = clear_network_block(&rule_clone);
+                if let Ok(bg_store) = open_policy_store()
+                    && let Ok(rules) = bg_store.list_rules_by_kind("network")
+                    && let Some(mut item) = rules.into_iter().find(|r| r.id == rule_clone)
+                {
+                    item.active = false;
+                    let _ = bg_store.upsert_rule(&item);
+                }
+            });
+        }
+        Ok(msg)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-fn set_panic_lockdown_ipc(enable: bool) -> Result<String, String> {
-    set_panic_lockdown(enable)
+async fn apply_temp_allow_ipc(
+    rule_id: String,
+    app_path: String,
+    duration_secs: Option<u64>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved_path = resolve_target_executable_string(&app_path);
+        let disabled_rules = apply_temporary_allow_for_app(&resolved_path)?;
+        let encoded_rules = serde_json::to_string(&disabled_rules).unwrap_or_default();
+        let expires_at_unix = duration_secs.map(|secs| now_unix_secs().saturating_add(secs as i64));
+        let store = open_policy_store()?;
+        store.upsert_rule(&TimedRuleRecord {
+            id: rule_id.clone(),
+            kind: "network_temp_allow".to_string(),
+            target: resolved_path.clone(),
+            action: "allow".to_string(),
+            medium: NetworkMedium::All,
+            expires_at_unix,
+            active: true,
+            note: encoded_rules.clone(),
+        })?;
+
+        if let Some(secs) = duration_secs {
+            let id_clone = rule_id;
+            let rules_clone = disabled_rules.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                let _ = restore_disabled_block_rules(&rules_clone);
+                if let Ok(bg_store) = open_policy_store()
+                    && let Ok(rules) = bg_store.list_rules_by_kind("network_temp_allow")
+                    && let Some(mut item) = rules.into_iter().find(|r| r.id == id_clone)
+                {
+                    item.active = false;
+                    let _ = bg_store.upsert_rule(&item);
+                }
+            });
+        }
+
+        Ok(format!(
+            "Temporarily paused {} block rule(s) for {}.",
+            disabled_rules.len(),
+            resolved_path
+        ))
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-fn check_virustotal_ipc(sha256: String, api_key: Option<String>) -> VirusTotalReview {
-    let db_path = default_state_dir().join("vibeguard.db");
-    let resolved_key = api_key
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty())
-        .or_else(|| {
-            PolicyStore::open(&db_path)
-                .ok()
-                .and_then(|s| s.get_setting("vt_api_key").ok().flatten())
-        });
-    lookup_virustotal_hash(&sha256, resolved_key.as_deref())
+async fn list_network_rules_ipc() -> Result<Vec<SystemFirewallRule>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let store = open_policy_store()?;
+        let now = now_unix_secs();
+
+        if let Ok((_, expired_net)) = store.reconcile_rules(now) {
+            for exp in expired_net {
+                if exp.kind == "network_temp_allow"
+                    && let Ok(rule_names) = serde_json::from_str::<Vec<String>>(&exp.note)
+                {
+                    let _ = restore_disabled_block_rules(&rule_names);
+                } else if exp.kind == "network" {
+                    let _ = clear_network_block(&exp.id);
+                }
+            }
+        }
+
+        let db_net = store.list_rules_by_kind("network").unwrap_or_default();
+        let db_allows = store
+            .list_rules_by_kind("network_temp_allow")
+            .unwrap_or_default();
+
+        let mut timed_by_id: HashMap<String, TimedRuleRecord> = HashMap::new();
+        for item in &db_net {
+            timed_by_id.insert(item.id.clone(), item.clone());
+        }
+
+        let mut merged = discover_system_firewall_rules();
+        for rule in &mut merged {
+            if let Some(timed) = timed_by_id.get(&rule.id) {
+                rule.expires_at_unix = timed.expires_at_unix;
+                rule.temporary_kind = Some(if timed.expires_at_unix.is_some() {
+                    "temporary_block".to_string()
+                } else {
+                    "persistent".to_string()
+                });
+            }
+        }
+
+        for allow_rec in db_allows.into_iter().filter(|r| r.active) {
+            merged.insert(
+                0,
+                SystemFirewallRule {
+                    id: allow_rec.id.clone(),
+                    rule_name: allow_rec.id,
+                    display_name: "Temporary Allow Override".to_string(),
+                    direction: "outbound".to_string(),
+                    action: "allow".to_string(),
+                    enabled: true,
+                    program: Some(allow_rec.target),
+                    profile: "all".to_string(),
+                    source: "vibeguard".to_string(),
+                    expires_at_unix: allow_rec.expires_at_unix,
+                    temporary_kind: Some("temporary_allow".to_string()),
+                },
+            );
+        }
+
+        Ok(merged)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn toggle_os_firewall_rule_ipc(rule_name: String, enable: bool) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || set_os_firewall_rule_enabled(&rule_name, enable))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn remove_os_firewall_rule_ipc(rule_name: String, policy_id: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = open_policy_store().ok();
+        if let Some(ref st) = store
+            && let Ok(allows) = st.list_rules_by_kind("network_temp_allow")
+            && let Some(mut item) = allows.into_iter().find(|r| r.id == rule_name && r.active)
+        {
+            if let Ok(names) = serde_json::from_str::<Vec<String>>(&item.note) {
+                let _ = restore_disabled_block_rules(&names);
+            }
+            item.active = false;
+            let _ = st.upsert_rule(&item);
+            return Ok("Ended temporary allow and restored previous firewall blocks.".to_string());
+        }
+
+        let msg = remove_os_firewall_rule(&rule_name)?;
+        if let Some(st) = store {
+            let clean_id = policy_id.unwrap_or_else(|| {
+                rule_name
+                    .strip_prefix("VibeGuard_")
+                    .unwrap_or(&rule_name)
+                    .to_string()
+            });
+            let _ = st.upsert_rule(&TimedRuleRecord {
+                id: clean_id,
+                kind: "network".to_string(),
+                target: String::new(),
+                action: "block".to_string(),
+                medium: NetworkMedium::All,
+                expires_at_unix: None,
+                active: false,
+                note: msg.clone(),
+            });
+        }
+        Ok(msg)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn clear_network_block_ipc(rule_id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let msg = clear_network_block(&rule_id)?;
+        if let Ok(store) = open_policy_store() {
+            let _ = store.upsert_rule(&TimedRuleRecord {
+                id: rule_id,
+                kind: "network".to_string(),
+                target: String::new(),
+                action: "block".to_string(),
+                medium: NetworkMedium::All,
+                expires_at_unix: None,
+                active: false,
+                note: msg.clone(),
+            });
+        }
+        Ok(msg)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn set_panic_lockdown_ipc(enable: bool) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || set_panic_lockdown(enable))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn check_virustotal_ipc(sha256: String, api_key: Option<String>) -> VirusTotalReview {
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved_key = resolve_saved_vt_key(api_key);
+        lookup_virustotal_hash(&sha256, resolved_key.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| lookup_virustotal_hash("", None))
+}
+
+#[tauri::command]
+async fn check_virustotal_url_ipc(
+    url: String,
+    api_key: Option<String>,
+    submit_if_missing: bool,
+) -> VirusTotalReview {
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved_key = resolve_saved_vt_key(api_key);
+        lookup_virustotal_url(&url, resolved_key.as_deref(), submit_if_missing)
+    })
+    .await
+    .unwrap_or_else(|_| lookup_virustotal_url("", None, false))
 }
 
 #[tauri::command]
 fn get_vt_api_key_ipc() -> Result<Option<String>, String> {
-    let db_path = default_state_dir().join("vibeguard.db");
-    let store = PolicyStore::open(&db_path)?;
-    store.get_setting("vt_api_key")
+    open_policy_store()?.get_setting("vt_api_key")
 }
 
 #[tauri::command]
 fn save_vt_api_key_ipc(api_key: String) -> Result<(), String> {
-    let db_path = default_state_dir().join("vibeguard.db");
-    let store = PolicyStore::open(&db_path)?;
-    store.set_setting("vt_api_key", &api_key)
+    open_policy_store()?.set_setting("vt_api_key", &api_key)
 }
 
 #[tauri::command]
@@ -273,9 +480,7 @@ async fn list_installed_apps_ipc() -> Vec<InstalledAppCandidate> {
 
 #[tauri::command]
 fn list_sandbox_apps_ipc() -> Result<Vec<SandboxAppRule>, String> {
-    let db_path = default_state_dir().join("vibeguard.db");
-    let store = PolicyStore::open(&db_path)?;
-    store.list_sandbox_apps()
+    open_policy_store()?.list_sandbox_apps()
 }
 
 #[tauri::command]
@@ -283,8 +488,7 @@ fn save_sandbox_app_ipc(input: SaveSandboxAppInput) -> Result<SavedSandboxAppRes
     if input.executable_path.trim().is_empty() {
         return Err("Select an application executable first.".to_string());
     }
-    let db_path = default_state_dir().join("vibeguard.db");
-    let store = PolicyStore::open(&db_path)?;
+    let store = open_policy_store()?;
 
     let mut rule = SandboxAppRule {
         id: input.id,
@@ -323,9 +527,7 @@ fn save_sandbox_app_ipc(input: SaveSandboxAppInput) -> Result<SavedSandboxAppRes
                 rule.ifeo_intercept_enabled = true;
                 notes.push(msg);
             }
-            Err(err) => {
-                notes.push(err);
-            }
+            Err(err) => notes.push(err),
         }
     }
 
@@ -338,8 +540,7 @@ fn save_sandbox_app_ipc(input: SaveSandboxAppInput) -> Result<SavedSandboxAppRes
 
 #[tauri::command]
 fn remove_sandbox_app_ipc(id: String) -> Result<(), String> {
-    let db_path = default_state_dir().join("vibeguard.db");
-    let store = PolicyStore::open(&db_path)?;
+    let store = open_policy_store()?;
     if let Ok(rules) = store.list_sandbox_apps()
         && let Some(rule) = rules.into_iter().find(|r| r.id == id)
     {
@@ -350,8 +551,7 @@ fn remove_sandbox_app_ipc(id: String) -> Result<(), String> {
 
 #[tauri::command]
 fn launch_sandbox_app_ipc(id: String) -> Result<u32, String> {
-    let db_path = default_state_dir().join("vibeguard.db");
-    let store = PolicyStore::open(&db_path)?;
+    let store = open_policy_store()?;
     let rule = store
         .list_sandbox_apps()?
         .into_iter()
@@ -361,16 +561,200 @@ fn launch_sandbox_app_ipc(id: String) -> Result<u32, String> {
 }
 
 #[tauri::command]
-fn get_admin_snapshot_ipc() -> AdminSnapshot {
-    let processes = list_processes();
-    let elevated = elevated_processes(&processes);
-    let startup = list_startup_entries();
-    let sample_pid = elevated.first().map(|p| p.pid).unwrap_or(0);
-    AdminSnapshot {
-        elevated,
-        startup,
-        remediation_note: running_elevation_remediation(sample_pid),
-    }
+async fn get_admin_snapshot_ipc() -> AdminSnapshot {
+    tauri::async_runtime::spawn_blocking(|| {
+        let processes = list_processes();
+        let mut holders = discover_admin_holders(&processes);
+        let startup = list_startup_entries();
+
+        if let Ok(store) = open_policy_store() {
+            let now = now_unix_secs();
+            for rule_kind in ["admin_revoke", "admin_grant"] {
+                if let Ok(records) = store.list_rules_by_kind(rule_kind) {
+                    for mut rec in records {
+                        if !rec.active {
+                            continue;
+                        }
+                        if let Some(exp) = rec.expires_at_unix
+                            && exp <= now
+                        {
+                            let parts: Vec<&str> = rec.note.split('|').collect();
+                            if parts.len() >= 2 {
+                                if rule_kind == "admin_revoke" {
+                                    let _ = restore_admin_privilege(parts[0], parts[1], &rec.target);
+                                } else {
+                                    let _ = revoke_admin_privilege("elevation_layer", "HKCU", &rec.target, None);
+                                }
+                            }
+                            rec.active = false;
+                            let _ = store.upsert_rule(&rec);
+                            continue;
+                        }
+                        holders.insert(
+                            0,
+                            AdminHolderEntry {
+                                id: rec.id.clone(),
+                                name: std::path::Path::new(&rec.target)
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| rec.target.clone()),
+                                kind: rule_kind.to_string(),
+                                executable_path: Some(rec.target.clone()),
+                                pid: None,
+                                scope: if rule_kind == "admin_grant" {
+                                    "Temporary Admin Grant".to_string()
+                                } else {
+                                    "Temporarily Revoked Admin".to_string()
+                                },
+                                detail: rec.note.clone(),
+                                is_critical: false,
+                                can_revoke: rule_kind == "admin_grant",
+                                can_temp_grant: false,
+                                expires_at_unix: rec.expires_at_unix,
+                                active_override: Some(rule_kind.to_string()),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        let sample_pid = processes.iter().find(|p| p.is_elevated).map(|p| p.pid).unwrap_or(0);
+        AdminSnapshot {
+            is_app_elevated: current_elevation_status(),
+            holders,
+            startup,
+            remediation_note: running_elevation_remediation(sample_pid),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| AdminSnapshot {
+        is_app_elevated: current_elevation_status(),
+        holders: Vec::new(),
+        startup: Vec::new(),
+        remediation_note: running_elevation_remediation(0),
+    })
+}
+
+#[tauri::command]
+async fn revoke_admin_holder_ipc(
+    kind: String,
+    scope: String,
+    target: String,
+    pid: Option<u32>,
+    duration_secs: Option<u64>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let msg = revoke_admin_privilege(&kind, &scope, &target, pid)?;
+        if let Some(secs) = duration_secs
+            && matches!(kind.as_str(), "elevation_layer" | "scheduled_task")
+        {
+            let rule_id = format!("adm-rev-{}", now_unix_secs());
+            let store = open_policy_store()?;
+            store.upsert_rule(&TimedRuleRecord {
+                id: rule_id.clone(),
+                kind: "admin_revoke".to_string(),
+                target: target.clone(),
+                action: "revoke".to_string(),
+                medium: NetworkMedium::All,
+                expires_at_unix: Some(now_unix_secs().saturating_add(secs as i64)),
+                active: true,
+                note: format!("{kind}|{scope}"),
+            })?;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                let _ = restore_admin_privilege(&kind, &scope, &target);
+                if let Ok(bg_store) = open_policy_store()
+                    && let Ok(rules) = bg_store.list_rules_by_kind("admin_revoke")
+                    && let Some(mut item) = rules.into_iter().find(|r| r.id == rule_id)
+                {
+                    item.active = false;
+                    let _ = bg_store.upsert_rule(&item);
+                }
+            });
+            return Ok(format!("{msg} Auto-restores after {secs}s."));
+        }
+        Ok(msg)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn restore_admin_holder_ipc(
+    override_id: String,
+    kind: String,
+    scope: String,
+    target: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let msg = if kind == "admin_grant" {
+            revoke_admin_privilege("elevation_layer", "HKCU", &target, None)?
+        } else {
+            let parts: Vec<&str> = scope.split('|').collect();
+            let real_kind = parts.first().copied().unwrap_or("elevation_layer");
+            let real_scope = parts.get(1).copied().unwrap_or("HKCU");
+            restore_admin_privilege(real_kind, real_scope, &target)?
+        };
+        if let Ok(store) = open_policy_store() {
+            for k in ["admin_revoke", "admin_grant"] {
+                if let Ok(items) = store.list_rules_by_kind(k)
+                    && let Some(mut item) = items.into_iter().find(|r| r.id == override_id)
+                {
+                    item.active = false;
+                    let _ = store.upsert_rule(&item);
+                }
+            }
+        }
+        Ok(msg)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn grant_admin_temp_ipc(
+    exe_path: String,
+    duration_secs: Option<u64>,
+    launch_now: bool,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved = resolve_target_executable_string(&exe_path);
+        let msg = grant_admin_privilege(&resolved, launch_now)?;
+        let rule_id = format!("adm-grant-{}", now_unix_secs());
+        let store = open_policy_store()?;
+        store.upsert_rule(&TimedRuleRecord {
+            id: rule_id.clone(),
+            kind: "admin_grant".to_string(),
+            target: resolved.clone(),
+            action: "grant".to_string(),
+            medium: NetworkMedium::All,
+            expires_at_unix: duration_secs.map(|s| now_unix_secs().saturating_add(s as i64)),
+            active: true,
+            note: "elevation_layer|HKCU".to_string(),
+        })?;
+        if let Some(secs) = duration_secs {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                let _ = revoke_admin_privilege("elevation_layer", "HKCU", &resolved, None);
+                if let Ok(bg_store) = open_policy_store()
+                    && let Ok(rules) = bg_store.list_rules_by_kind("admin_grant")
+                    && let Some(mut item) = rules.into_iter().find(|r| r.id == rule_id)
+                {
+                    item.active = false;
+                    let _ = bg_store.upsert_rule(&item);
+                }
+            });
+        }
+        Ok(msg)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+fn request_app_elevation_ipc() -> Result<(), String> {
+    relaunch_self_elevated()
 }
 
 #[tauri::command]
@@ -405,8 +789,7 @@ fn get_extras_snapshot_ipc() -> Result<ExtrasSnapshot, String> {
         .and_then(|dir| capture_directory_snapshot(dir, 128).ok())
         .map(|snap| snap.len())
         .unwrap_or(0);
-    let db_path = default_state_dir().join("vibeguard.db");
-    let store = PolicyStore::open(&db_path)?;
+    let store = open_policy_store()?;
     let quarantine = store.list_quarantine()?;
     Ok(ExtrasSnapshot {
         downloads_dir: downloads.map(|p| p.to_string_lossy().into_owned()),
@@ -423,10 +806,7 @@ fn quarantine_file_ipc(path: String, reason: String) -> Result<QuarantineRecord,
     }
     let raw = std::fs::read(&target.resolved_path).map_err(|err| err.to_string())?;
     let sha256 = hash_file_sha256(&target.resolved_path)?;
-    let now_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now_unix = now_unix_secs();
     let id = format!("q-{now_unix}-{}", &sha256[..8.min(sha256.len())]);
     let vault_dir = default_state_dir().join("quarantine");
     std::fs::create_dir_all(&vault_dir).map_err(|err| err.to_string())?;
@@ -445,16 +825,14 @@ fn quarantine_file_ipc(path: String, reason: String) -> Result<QuarantineRecord,
         quarantined_at_unix: now_unix,
         reason,
     };
-    let db_path = default_state_dir().join("vibeguard.db");
-    let store = PolicyStore::open(&db_path)?;
+    let store = open_policy_store()?;
     store.record_quarantine(&rec)?;
     Ok(rec)
 }
 
 #[tauri::command]
 fn restore_quarantine_ipc(id: String) -> Result<String, String> {
-    let db_path = default_state_dir().join("vibeguard.db");
-    let store = PolicyStore::open(&db_path)?;
+    let store = open_policy_store()?;
     let rec = store
         .list_quarantine()?
         .into_iter()
@@ -474,11 +852,17 @@ fn restore_quarantine_ipc(id: String) -> Result<String, String> {
 
 #[tauri::command]
 fn undo_all_ipc() -> Result<usize, String> {
-    let db_path = default_state_dir().join("vibeguard.db");
-    let store = PolicyStore::open(&db_path)?;
+    let store = open_policy_store()?;
     if let Ok(net_ids) = store.list_active_rule_ids("network") {
         for id in net_ids {
             let _ = clear_network_block(&id);
+        }
+    }
+    if let Ok(allows) = store.list_rules_by_kind("network_temp_allow") {
+        for item in allows.into_iter().filter(|r| r.active) {
+            if let Ok(names) = serde_json::from_str::<Vec<String>>(&item.note) {
+                let _ = restore_disabled_block_rules(&names);
+            }
         }
     }
     if let Ok(apps) = store.list_sandbox_apps() {
@@ -510,6 +894,9 @@ fn run_desktop_self_test() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = try_dispatch_privileged_op(&args) {
+        return ExitCode::from((code.clamp(0, 255)) as u8);
+    }
     if let Some(code) = try_dispatch_sandbox_cli(&args) {
         return ExitCode::from((code.clamp(0, 255)) as u8);
     }
@@ -519,16 +906,25 @@ fn main() -> ExitCode {
     let builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![
         scan_bytes_ipc,
         scan_path_ipc,
+        scan_url_ipc,
         scan_tree_ipc,
+        open_external_url_ipc,
         get_capabilities_ipc,
         list_processes_ipc,
         preview_group_action_ipc,
         mutate_group_ipc,
         apply_network_block_ipc,
+        apply_temp_allow_ipc,
         clear_network_block_ipc,
         list_network_rules_ipc,
+        toggle_os_firewall_rule_ipc,
+        remove_os_firewall_rule_ipc,
         set_panic_lockdown_ipc,
         get_admin_snapshot_ipc,
+        revoke_admin_holder_ipc,
+        restore_admin_holder_ipc,
+        grant_admin_temp_ipc,
+        request_app_elevation_ipc,
         get_sandbox_info_ipc,
         launch_sandboxed_ipc,
         get_extras_snapshot_ipc,
@@ -536,6 +932,7 @@ fn main() -> ExitCode {
         restore_quarantine_ipc,
         undo_all_ipc,
         check_virustotal_ipc,
+        check_virustotal_url_ipc,
         get_vt_api_key_ipc,
         save_vt_api_key_ipc,
         pick_executable_ipc,

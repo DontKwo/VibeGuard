@@ -50,6 +50,7 @@ pub enum ContentKind {
     Shortcut,
     Archive,
     SourceRepo,
+    WebUrl,
     PlainText,
     UnknownBinary,
 }
@@ -87,22 +88,22 @@ pub struct ScanLimits {
 impl Default for ScanLimits {
     fn default() -> Self {
         Self {
-            max_file_bytes: 64 * 1024 * 1024,
-            max_decompressed_bytes: 128 * 1024 * 1024,
-            max_archive_entries: 4096,
-            max_depth: 6,
+            max_file_bytes: usize::MAX,
+            max_decompressed_bytes: 1024 * 1024 * 1024,
+            max_archive_entries: 16384,
+            max_depth: 8,
         }
     }
 }
 
 impl ScanLimits {
-    /// Tighter limits suited for browser Web Worker RAM budgets.
+    /// Limits suited for browser Web Worker RAM budgets without blocking ordinary installers.
     pub fn browser_default() -> Self {
         Self {
-            max_file_bytes: 32 * 1024 * 1024,
-            max_decompressed_bytes: 64 * 1024 * 1024,
-            max_archive_entries: 2048,
-            max_depth: 5,
+            max_file_bytes: 512 * 1024 * 1024,
+            max_decompressed_bytes: 512 * 1024 * 1024,
+            max_archive_entries: 8192,
+            max_depth: 6,
         }
     }
 }
