@@ -110,6 +110,9 @@ window.__TAURI_INTERNALS__ = {
     if (cmd === "scan_bytes_ipc") return { target_name: "note.txt", verdict: "no_threats_found", reasons: ["No threats"], detected_type: "plain_text", sha256: "0".repeat(64), blake3: "0".repeat(64), size_bytes: 5, entropy: 2.1, findings: [], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: null, build_files_detected: [], tool_checks: [{ id: "yara_x", label: "Malware Pattern Rules (YARA-X)", description: "Patterns", status: "clean", summary: "Clean" }] };
     if (cmd === "scan_url_ipc") return { target_name: args?.url || "https://example.com", verdict: "no_threats_found", reasons: ["HTTPS URL inspected cleanly"], detected_type: "web_url", sha256: "c".repeat(64), blake3: "d".repeat(64), size_bytes: 19, entropy: 3.4, findings: [], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: args?.url || "https://example.com", build_files_detected: [], tool_checks: [{ id: "url_structure", label: "Website Link Structure Check", description: "URL", status: "clean", summary: "Clean" }] };
     if (cmd === "scan_path_ipc") {
+      if (args?.path === "__error__") {
+        throw new Error("Path does not exist: __error__");
+      }
       await new Promise((r) => setTimeout(r, 70));
       return { target_name: "tool-runner.exe", verdict: "suspicious", reasons: ["Resolved link target: shortcuts/tool.lnk to tools/tool-runner.exe", "Unsigned app"], detected_type: "windows_pe", sha256: "1".repeat(64), blake3: "2".repeat(64), size_bytes: 140086128, entropy: 6.1, findings: [{ id: "BIN_UNSIGNED", severity: "medium", category: "signature", title: "Unsigned executable", detail: "No Authenticode signature", path: "tool-runner.exe" }], binary_info: null, android_info: null, truncated_reason: null, engine_profile: "desktop_full", origin_hint: "Shortcut shortcuts/tool.lnk to tools/tool-runner.exe", build_files_detected: [], tool_checks: [{ id: "yara_x", label: "Malware Pattern Rules (YARA-X)", description: "Patterns", status: "clean", summary: "Clean" }, { id: "defender_cli", label: "Microsoft Defender Second Opinion", description: "Defender", status: "clean", summary: "0 threats" }] };
     }
@@ -194,10 +197,9 @@ async function runWithPlaywright(chromium, outDir, hashes) {
   await recordClick(page, "scan.depth_quick");
   await recordClick(page, "scan.tools_toggle");
   await recordClick(page, "scan.caps_toggle");
-  await recordClick(page, "nav.network");
+  await recordClick(page, "nav.controls");
   await recordClick(page, "browser.open_downloads");
   await recordClick(page, "dialog.close");
-  await recordClick(page, "nav.admin");
   await recordClick(page, "nav.sandbox");
   await recordClick(page, "nav.check");
   await recordClick(page, "downloads.open");
@@ -392,10 +394,9 @@ async function runWithCdp(chromePath, outDir, hashes) {
       "programs.open_downloads",
       "dialog.close",
       "check.mode_single",
-      "nav.network",
+      "nav.controls",
       "browser.open_downloads",
       "dialog.close",
-      "nav.admin",
       "nav.sandbox",
       "nav.check",
       "downloads.open",
@@ -478,6 +479,11 @@ async function runWithCdp(chromePath, outDir, hashes) {
     }
 
     await clickId("header.undo_all");
+    await clickId("status.dismiss");
+    await typeId("scan.omnibar_input", "__error__");
+    await clickId("scan.omnibar_submit");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await clickId("error.dismiss");
     await typeId("scan.omnibar_input", "https://example.com");
     await clickId("scan.omnibar_submit");
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -512,6 +518,8 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await typeId("programs.filter", "all");
     await clickId("programs.use_vt");
     await clickId("programs.select_all");
+    await clickId("programs.clear_selection");
+    await clickId("programs.select_all");
     await clickId("programs.select_item");
     await clickId("programs.select_item");
     await clickId("programs.scan_selected");
@@ -537,31 +545,57 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await clickId("programs.refresh");
     await clickId("programs.open_dossier");
 
-    await clickId("nav.network");
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await clickId("nav.controls");
+    await new Promise((resolve) => setTimeout(resolve, 200));
     await clickId("page.info_toggle");
     await clickId("page.info_toggle");
-    await typeId("app.tier_select", "desktop_apps");
-    await clickId("net.unlock_session");
-    await typeId("net.program_search", "Tool");
-    await clickId("net.select_all_apps");
-    await clickId("net.program_checkbox");
-    await clickId("net.program_checkbox");
-    await clickId("net.browse_btn");
-    await typeId("net.app_input", "tools/tool-runner.exe");
-    await typeId("net.medium_select", "wifi");
-    await clickId("duration.preset_1h");
-    await clickId("duration.preset_forever");
-    await clickId("duration.preset_10m");
+    await typeId("app.tier_select", "system_all");
+    await typeId("app.tier_select", "user_apps");
+    await clickId("controls.unlock_session");
+    await clickId("controls.status_chip");
+    await typeId("controls.program_search", "__nomatch__");
+    await clickId("controls.reset_filters");
+    await typeId("controls.status_filter", "unrestricted");
+    await typeId("controls.status_filter", "all");
+    await clickId("controls.group_header");
+    await clickId("controls.group_header");
+    await clickId("controls.group_toggle");
+    await clickId("controls.group_toggle");
+    await typeId("controls.program_search", "Tool");
+    await clickId("controls.select_all_apps");
+    await clickId("controls.clear_selection");
+    const controlsCleared = await cdp.evalJs(
+      `document.querySelector('[data-testid="controls.clear_selection"]')?.textContent?.includes("(0)") ?? false`,
+    );
+    if (!controlsCleared) {
+      throw new Error("Expected Clear selection button to clear selected programs count to 0");
+    }
+    await clickId("controls.select_all_apps");
+    await clickId("controls.program_checkbox");
+    await clickId("controls.program_checkbox");
+    await clickId("controls.browse_btn");
+    await typeId("controls.app_input", "tools/tool-runner.exe");
+    await clickId("controls.mode_internet");
+    await typeId("controls.medium_select", "wifi");
     await typeId("duration.unit", "minutes");
     await typeId("duration.amount", "25");
-    await typeId("net.combined_admin", "revoke");
-    await clickId("net.temp_block");
-    await clickId("net.temp_allow");
-    await typeId("net.combined_admin", "none");
-    await clickId("net.apply_block");
-    await typeId("net.rule_search", "Tool");
-    await typeId("net.rule_filter", "all");
+    await clickId("controls.net_block");
+    await clickId("controls.net_temp_allow");
+    await clickId("controls.mode_admin");
+    await clickId("controls.launch_elevated");
+    await clickId("controls.admin_grant_apps");
+    await clickId("controls.admin_revoke_apps");
+    await clickId("controls.mode_both");
+    await clickId("controls.both_block_lock");
+    await clickId("controls.both_block_grant");
+    await clickId("controls.both_allow_revoke");
+    await clickId("controls.feed_firewall");
+    await clickId("controls.feed_admin");
+    await clickId("controls.feed_all");
+    await typeId("controls.feed_search", "");
+    await typeId("controls.rule_filter", "all");
+    await clickId("net.select_all_rules");
+    await clickId("net.clear_rule_selection");
     await clickId("net.select_all_rules");
     await clickId("net.rule_checkbox");
     await clickId("net.rule_checkbox");
@@ -571,31 +605,8 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await clickId("net.toggle_rule");
     await clickId("net.clear_rule");
     await clickId("net.batch_remove");
-    await clickId("net.refresh");
-    await clickId("net.panic_btn");
-    await clickId("confirm.proceed");
-    await clickId("net.undo_all");
-
-    await clickId("nav.admin");
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    await clickId("page.info_toggle");
-    await clickId("page.info_toggle");
-    await typeId("app.tier_select", "user_apps");
-    await clickId("admin.lock_session");
-    await clickId("sidebar.unlock_admin");
-    await clickId("admin.lock_session");
-    await clickId("admin.elevate");
-    await clickId("admin.refresh");
-    await typeId("admin.program_search", "Tool");
-    await clickId("admin.select_all_programs");
-    await clickId("admin.program_checkbox");
-    await clickId("admin.program_checkbox");
-    await clickId("admin.grant_browse");
-    await typeId("admin.grant_input", "tools/tool-runner.exe");
-    await typeId("admin.combined_net", "block");
-    await clickId("admin.launch_elevated");
-    await clickId("admin.grant_btn");
-    await typeId("admin.holder_search", "");
+    await clickId("admin.select_all_holders");
+    await clickId("admin.clear_holder_selection");
     await clickId("admin.select_all_holders");
     await clickId("admin.holder_checkbox");
     await clickId("admin.holder_checkbox");
@@ -607,13 +618,29 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await clickId("confirm.proceed");
     await clickId("admin.stop_btn");
     await clickId("confirm.proceed");
+    await clickId("controls.lock_session");
+    await clickId("sidebar.unlock_admin");
+    await clickId("controls.refresh");
+    await clickId("controls.panic_btn");
+    await clickId("confirm.proceed");
+    await clickId("controls.undo_all");
 
     await clickId("nav.sandbox");
     await new Promise((resolve) => setTimeout(resolve, 200));
     await clickId("page.info_toggle");
     await clickId("page.info_toggle");
     await typeId("app.tier_select", "system_all");
+    await typeId("sandbox.status_filter", "sandboxed_any");
+    await typeId("sandbox.status_filter", "all");
+    await typeId("sandbox.app_search", "__nomatch__");
+    await clickId("sandbox.reset_filters");
+    await clickId("sandbox.group_header");
+    await clickId("sandbox.group_header");
+    await clickId("sandbox.group_toggle");
+    await clickId("sandbox.group_toggle");
     await typeId("sandbox.app_search", "Tool");
+    await clickId("sandbox.select_all_apps");
+    await clickId("sandbox.clear_selection");
     await clickId("sandbox.select_all_apps");
     await clickId("sandbox.program_checkbox");
     await clickId("sandbox.program_checkbox");
@@ -632,6 +659,10 @@ async function runWithCdp(chromePath, outDir, hashes) {
     await clickId("sandbox.create_shortcut");
     await clickId("sandbox.try_ifeo");
     await clickId("sandbox.save_rule_btn");
+    await clickId("sandbox.rules_group_toggle");
+    await clickId("sandbox.rules_group_toggle");
+    await typeId("sandbox.rules_search", "Tool");
+    await typeId("sandbox.rules_filter", "all");
     await clickId("sandbox.rule_launch");
     await clickId("sandbox.rule_remove");
 

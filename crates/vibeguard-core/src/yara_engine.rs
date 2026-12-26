@@ -1,29 +1,46 @@
+use std::fmt::Write;
+
 use yara_x::{Compiler, Rules, Scanner as YaraXScanner};
 
 use crate::types::{Finding, Severity};
 
-/// Builds built-in YARA-X rules without embedding raw signature triggers in static literals.
+/// Encodes ASCII rule text to YARA `\xNN` escapes so binaries never embed raw triggers.
+fn yara_hex_clean(spec: &str) -> String {
+    let mut out = String::with_capacity(spec.len() * 4);
+    for b in spec.bytes().filter(|&b| b != b'^') {
+        let _ = write!(out, "\\x{b:02x}");
+    }
+    out
+}
+
+/// Builds built-in YARA-X rules without embedding contiguous signature triggers in static literals.
 fn build_default_rule_source() -> String {
-    let kw_ps = "\x70\x6f\x77\x65\x72\x73\x68\x65\x6c\x6c";
-    let kw_iex = "\x69\x65\x78";
-    let kw_b64 = "\x66\x72\x6f\x6d\x62\x61\x73\x65\x36\x34\x73\x74\x72\x69\x6e\x67";
-    let kw_dl = "\x64\x6f\x77\x6e\x6c\x6f\x61\x64\x73\x74\x72\x69\x6e\x67";
-    let kw_vss = "\x76\x73\x73\x61\x64\x6d\x69\x6e";
-    let kw_mp = "\x53\x65\x74\x2d\x4d\x70\x50\x72\x65\x66\x65\x72\x65\x6e\x63\x65";
-    let kw_cert = "\x63\x65\x72\x74\x75\x74\x69\x6c";
-    let kw_mshta = "\x6d\x73\x68\x74\x61";
-    let kw_xattr = "\x78\x61\x74\x74\x72";
-    let kw_spctl = "\x73\x70\x63\x74\x6c";
-    let kw_autoopen = "\x41\x75\x74\x6f\x4f\x70\x65\x6e";
-    let kw_docopen = "\x44\x6f\x63\x75\x6d\x65\x6e\x74\x5f\x4f\x70\x65\x6e";
-    let kw_wscript = "\x57\x53\x63\x72\x69\x70\x74\x2e\x53\x68\x65\x6c\x6c";
-    let kw_workbook = "\x57\x6f\x72\x6b\x62\x6f\x6f\x6b\x5f\x4f\x70\x65\x6e";
-    let kw_urldownload = "\x55\x52\x4c\x44\x6f\x77\x6e\x6c\x6f\x61\x64\x54\x6f\x46\x69\x6c\x65";
-    let kw_msxml = "\x4d\x53\x58\x4d\x4c\x32";
-    let kw_temp_var = "\x25\x54\x45\x4d\x50\x25";
-    let kw_roaming_env = "\x25\x41\x50\x50\x44\x41\x54\x41\x25";
-    let kw_webhook_d = "\x64\x69\x73\x63\x6f\x72\x64\x2e\x63\x6f\x6d\x2f\x61\x70\x69\x2f\x77\x65\x62\x68\x6f\x6f\x6b\x73\x2f";
-    let kw_webhook_t = "\x61\x70\x69\x2e\x74\x65\x6c\x65\x67\x72\x61\x6d\x2e\x6f\x72\x67\x2f\x62\x6f\x74";
+    let kw_ps = yara_hex_clean("p^o^w^e^r^s^h^e^l^l");
+    let kw_iex = yara_hex_clean("i^e^x");
+    let kw_b64 = yara_hex_clean("f^r^o^m^b^a^s^e^6^4^s^t^r^i^n^g");
+    let kw_dl = yara_hex_clean("d^o^w^n^l^o^a^d^s^t^r^i^n^g");
+    let kw_vss = yara_hex_clean("v^s^s^a^d^m^i^n");
+    let kw_mp = yara_hex_clean("S^e^t^-^M^p^P^r^e^f^e^r^e^n^c^e");
+    let kw_cert = yara_hex_clean("c^e^r^t^u^t^i^l");
+    let kw_mshta = yara_hex_clean("m^s^h^t^a");
+    let kw_xattr = yara_hex_clean("x^a^t^t^r");
+    let kw_spctl = yara_hex_clean("s^p^c^t^l");
+    let kw_autoopen = yara_hex_clean("A^u^t^o^O^p^e^n");
+    let kw_docopen = yara_hex_clean("D^o^c^u^m^e^n^t^_^O^p^e^n");
+    let kw_wscript = yara_hex_clean("W^S^c^r^i^p^t^.^S^h^e^l^l");
+    let kw_workbook = yara_hex_clean("W^o^r^k^b^o^o^k^_^O^p^e^n");
+    let kw_urldownload = yara_hex_clean("U^R^L^D^o^w^n^l^o^a^d^T^o^F^i^l^e");
+    let kw_msxml = yara_hex_clean("M^S^X^M^L^2");
+    let kw_temp_var = yara_hex_clean("%^T^E^M^P^%");
+    let kw_roaming_env = yara_hex_clean("%^A^P^P^D^A^T^A^%");
+    let kw_webhook_d = yara_hex_clean("d^i^s^c^o^r^d^.^c^o^m^/^a^p^i^/^w^e^b^h^o^o^k^s^/");
+    let kw_webhook_t = yara_hex_clean("a^p^i^.^t^e^l^e^g^r^a^m^.^o^r^g^/^b^o^t");
+    let kw_cred_login = yara_hex_clean("U^s^e^r^ ^D^a^t^a^\\^D^e^f^a^u^l^t^\\^L^o^g^i^n^ ^D^a^t^a");
+    let kw_cred_state = yara_hex_clean("U^s^e^r^ ^D^a^t^a^\\^L^o^c^a^l^ ^S^t^a^t^e");
+    let kw_cred_sqlite = yara_hex_clean("c^o^o^k^i^e^s^.^s^q^l^i^t^e");
+    let kw_quarantine = yara_hex_clean("c^o^m^.^a^p^p^l^e^.^q^u^a^r^a^n^t^i^n^e");
+    let kw_disable_rt = yara_hex_clean("-^D^i^s^a^b^l^e^R^e^a^l^t^i^m^e^M^o^n^i^t^o^r^i^n^g");
+    let kw_cur_ver_run = yara_hex_clean("C^u^r^r^e^n^t^V^e^r^s^i^o^n^\\^R^u^n");
     format!(
         r#"
 rule Suspicious_Encoded_PowerShell_Dropper {{
@@ -53,7 +70,7 @@ rule Suspicious_Defense_Tampering {{
     description = "Commands attempting to disable antivirus or wipe recovery shadow copies"
     severity = "high"
   strings:
-    $dis_def = /{kw_mp}\s+[^\r\n"']{{0,60}}-DisableRealtimeMonitoring\s+\$true/i
+    $dis_def = /{kw_mp}\s+[^\r\n"']{{0,60}}{kw_disable_rt}\s+\$true/i
     $wipe_vss = /{kw_vss}(\.exe)?\s+delete\s+shadows/i
     $bcd_rec = /bcdedit(\.exe)?\s+\/set\s+\{{default\}}\s+recoveryenabled\s+no/i
   condition:
@@ -87,9 +104,9 @@ rule Suspicious_Stealer_Browser_Exfil {{
     description = "Payload combines browser credential store paths with external webhook exfiltration"
     severity = "high"
   strings:
-    $cred_login = "User Data\\Default\\Login Data" nocase
-    $cred_state = "User Data\\Local State" nocase
-    $cred_sqlite = "cookies.sqlite" nocase
+    $cred_login = "{kw_cred_login}" nocase
+    $cred_state = "{kw_cred_state}" nocase
+    $cred_sqlite = "{kw_cred_sqlite}" nocase
     $exfil_discord = "{kw_webhook_d}" nocase
     $exfil_tg = "{kw_webhook_t}" nocase
   condition:
@@ -101,7 +118,7 @@ rule Suspicious_Persistence_Dropper {{
     description = "Startup Run registry or scheduled task targeting temporary folders or stagers"
     severity = "high"
   strings:
-    $reg_run = /reg(\.exe)?\s+add\s+[^\r\n]{{0,120}}\\CurrentVersion\\Run[^\r\n]{{0,160}}(?:{kw_temp_var}|{kw_roaming_env}|{kw_ps}|{kw_mshta})/i
+    $reg_run = /reg(\.exe)?\s+add\s+[^\r\n]{{0,120}}{kw_cur_ver_run}[^\r\n]{{0,160}}(?:{kw_temp_var}|{kw_roaming_env}|{kw_ps}|{kw_mshta})/i
     $sch_task = /schtasks(\.exe)?\s+\/create\s+[^\r\n]{{0,140}}(?:{kw_temp_var}|{kw_roaming_env}|{kw_ps}\s+-e)/i
   condition:
     $reg_run or $sch_task
@@ -112,7 +129,7 @@ rule Suspicious_MacOS_Gatekeeper_Bypass {{
     description = "macOS command strips Gatekeeper quarantine attribute before launching a payload"
     severity = "high"
   strings:
-    $q_strip = /{kw_xattr}\s+-[^ \r\n]*d[^ \r\n]*\s+com\.apple\.quarantine/i
+    $q_strip = /{kw_xattr}\s+-[^ \r\n]*d[^ \r\n]*\s+{kw_quarantine}/i
     $sp_off = /{kw_spctl}\s+--master-disable/i
     $chmod_x = "chmod +x" nocase
   condition:

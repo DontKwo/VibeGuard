@@ -84,53 +84,111 @@ pub fn inspect_native_binary(
     let mut executable_section_high_entropy = false;
     let mut rwx_sections: Vec<String> = Vec::new();
     let mut parsed_sections_checked = false;
+    let mut section_count = 0usize;
     let mut format = format!("{kind:?}");
     let mut architecture = "unknown".to_string();
 
-    match Object::parse(data) {
-        Ok(Object::PE(pe)) => {
-            format = if pe.is_64 { "PE32+" } else { "PE32" }.to_string();
-            architecture = format!("0x{:04x}", pe.header.coff_header.machine);
-            has_embedded_signature = pe
-                .header
-                .optional_header
-                .and_then(|opt| opt.data_directories.get_certificate_table().copied())
-                .is_some_and(|dir| dir.size > 0);
-            for import in &pe.imports {
-                let name_str = import.name.as_ref();
-                if SUSPICIOUS_WIN_IMPORTS.contains(&name_str)
-                    && !suspicious_imports.iter().any(|s| s == name_str)
-                {
-                    suspicious_imports.push(name_str.to_string());
+    let inspect_pe_model = |pe: &goblin::pe::PE<'_>,
+                            format: &mut String,
+                            architecture: &mut String,
+                            has_embedded_signature: &mut bool,
+                            suspicious_imports: &mut Vec<String>,
+                            packed_hint: &mut Option<String>,
+                            rwx_sections: &mut Vec<String>,
+                            parsed_sections_checked: &mut bool,
+                            section_count: &mut usize,
+                            executable_section_high_entropy: &mut bool| {
+        *format = if pe.is_64 { "PE32+" } else { "PE32" }.to_string();
+        *architecture = format!("0x{:04x}", pe.header.coff_header.machine);
+        *has_embedded_signature = pe
+            .header
+            .optional_header
+            .and_then(|opt| opt.data_directories.get_certificate_table().copied())
+            .is_some_and(|dir| dir.size > 0);
+        for import in &pe.imports {
+            let name_str = import.name.as_ref();
+            if SUSPICIOUS_WIN_IMPORTS.contains(&name_str)
+                && !suspicious_imports.iter().any(|s| s == name_str)
+            {
+                suspicious_imports.push(name_str.to_string());
+            }
+        }
+        *section_count = pe.sections.len();
+        for section in &pe.sections {
+            let sec_name = section.name().unwrap_or("section").to_string();
+            let upper = sec_name.to_ascii_uppercase();
+            if PACKER_SECTION_MARKERS.iter().any(|m| upper.contains(m)) {
+                *packed_hint = Some(format!("Packed section {sec_name}"));
+            }
+            const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+            const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
+            if section.characteristics & IMAGE_SCN_MEM_EXECUTE != 0 {
+                if section.characteristics & IMAGE_SCN_MEM_WRITE != 0 {
+                    rwx_sections.push(sec_name.clone());
+                }
+                *parsed_sections_checked = true;
+                let start = section.pointer_to_raw_data as usize;
+                let size = section.size_of_raw_data as usize;
+                if start < data.len() && size > 0 {
+                    let end = start.saturating_add(size).min(data.len());
+                    if shannon_entropy(&data[start..end]) > 7.88 {
+                        *executable_section_high_entropy = true;
+                    }
                 }
             }
-            for section in &pe.sections {
-                let sec_name = section.name().unwrap_or("section").to_string();
-                let upper = sec_name.to_ascii_uppercase();
-                if PACKER_SECTION_MARKERS.iter().any(|m| upper.contains(m)) {
-                    packed_hint = Some(format!("Packed section {sec_name}"));
-                }
-                const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
-                const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
-                if section.characteristics & IMAGE_SCN_MEM_EXECUTE != 0 {
-                    if section.characteristics & IMAGE_SCN_MEM_WRITE != 0 {
-                        rwx_sections.push(sec_name.clone());
-                    }
-                    parsed_sections_checked = true;
-                    let start = section.pointer_to_raw_data as usize;
-                    let size = section.size_of_raw_data as usize;
-                    if start < data.len() && size > 0 {
-                        let end = start.saturating_add(size).min(data.len());
-                        if shannon_entropy(&data[start..end]) > 7.65 {
-                            executable_section_high_entropy = true;
-                        }
-                    }
-                }
+        }
+    };
+
+    match Object::parse(data) {
+        Ok(Object::PE(pe)) => {
+            inspect_pe_model(
+                &pe,
+                &mut format,
+                &mut architecture,
+                &mut has_embedded_signature,
+                &mut suspicious_imports,
+                &mut packed_hint,
+                &mut rwx_sections,
+                &mut parsed_sections_checked,
+                &mut section_count,
+                &mut executable_section_high_entropy,
+            );
+        }
+        Err(err) if kind == ContentKind::WindowsPe => {
+            // Retry with permissive PE options so valid large resources (Office localization strings)
+            // or installer attribute/overlay layouts do not fail strict resource parsing.
+            let mut relaxed = goblin::pe::options::ParseOptions::default();
+            relaxed.parse_resources = false;
+            relaxed.parse_attribute_certificates = false;
+            relaxed.parse_mode = goblin::options::ParseMode::Permissive;
+            if let Ok(pe) = goblin::pe::PE::parse_with_opts(data, &relaxed) {
+                inspect_pe_model(
+                    &pe,
+                    &mut format,
+                    &mut architecture,
+                    &mut has_embedded_signature,
+                    &mut suspicious_imports,
+                    &mut packed_hint,
+                    &mut rwx_sections,
+                    &mut parsed_sections_checked,
+                    &mut section_count,
+                    &mut executable_section_high_entropy,
+                );
+            } else {
+                findings.push(Finding {
+                    id: "BIN_PARSE_ERROR".to_string(),
+                    severity: Severity::Medium,
+                    category: "binary".to_string(),
+                    title: "Malformed executable headers".to_string(),
+                    detail: format!("Binary parser reported structural error: {err}"),
+                    path: path.to_string(),
+                });
             }
         }
         Ok(Object::Elf(elf)) => {
             format = if elf.is_64 { "ELF64" } else { "ELF32" }.to_string();
             architecture = format!("e_machine={}", elf.header.e_machine);
+            section_count = elf.section_headers.len();
             for dyn_sym in &elf.dynsyms {
                 if let Some(sym_name) = elf.dynstrtab.get_at(dyn_sym.st_name)
                     && INJECTION_UNIX_IMPORTS.contains(&sym_name)
@@ -159,7 +217,7 @@ pub fn inspect_native_binary(
                     let size = sh.sh_size as usize;
                     if start < data.len() && size > 0 {
                         let end = start.saturating_add(size).min(data.len());
-                        if shannon_entropy(&data[start..end]) > 7.65 {
+                        if shannon_entropy(&data[start..end]) > 7.88 {
                             executable_section_high_entropy = true;
                         }
                     }
@@ -213,7 +271,7 @@ pub fn inspect_native_binary(
         });
     }
 
-    if packed_hint.is_some() || executable_section_high_entropy || (!parsed_sections_checked && entropy > 7.75) {
+    if packed_hint.is_some() || executable_section_high_entropy || (!parsed_sections_checked && entropy > 7.88) {
         packed_hint.get_or_insert_with(|| format!("High executable entropy ({entropy:.2}/8.0)"));
         findings.push(Finding {
             id: "BIN_HIGH_ENTROPY".to_string(),
@@ -230,7 +288,7 @@ pub fn inspect_native_binary(
             category: "packing".to_string(),
             title: "Embedded compressed assets detected".to_string(),
             detail: format!(
-                "Whole-file entropy is {entropy:.2}/8.0 while executable code sections appear normal (common in bundled desktop apps)."
+                "Whole-file entropy is {entropy:.2}/8.0 while executable code sections appear normal (common in bundled installers and desktop apps)."
             ),
             path: path.to_string(),
         });
@@ -247,8 +305,14 @@ pub fn inspect_native_binary(
                 "WriteProcessMemory" | "CreateRemoteThread" | "NtUnmapViewOfSection" | "QueueUserAPC"
             )
         });
+    let has_anomaly_context = packed_hint.is_some()
+        || !rwx_sections.is_empty()
+        || executable_section_high_entropy
+        || (section_count > 0 && section_count < 4 && data.len() <= 256 * 1024);
 
-    if has_memfd_exec || has_unix_inject || has_win_inject {
+    if (has_memfd_exec || has_unix_inject)
+        || (has_win_inject && has_anomaly_context)
+    {
         findings.push(Finding {
             id: "BIN_PROCESS_INJECTION_COMBO".to_string(),
             severity: Severity::High,
@@ -257,12 +321,24 @@ pub fn inspect_native_binary(
             detail: format!("Imported API combo: {}", suspicious_imports.join(", ")),
             path: path.to_string(),
         });
+    } else if has_win_inject {
+        findings.push(Finding {
+            id: "BIN_PROCESS_APIS_NOTED".to_string(),
+            severity: Severity::Info,
+            category: "imports".to_string(),
+            title: "Multi-process sandbox and crash-handler APIs imported".to_string(),
+            detail: format!(
+                "Imports standard process APIs ({}); normal for Chromium/Firefox/Electron apps and IDEs without packing or RWX code.",
+                suspicious_imports.join(", ")
+            ),
+            path: path.to_string(),
+        });
     } else if suspicious_imports.len() >= 2 {
         findings.push(Finding {
             id: "BIN_SENSITIVE_APIS".to_string(),
-            severity: Severity::Medium,
+            severity: if has_anomaly_context { Severity::Medium } else { Severity::Info },
             category: "imports".to_string(),
-            title: "Multiple sensitive process or memory APIs imported".to_string(),
+            title: "Multiple process or memory management APIs imported".to_string(),
             detail: format!("Imported APIs: {}", suspicious_imports.join(", ")),
             path: path.to_string(),
         });

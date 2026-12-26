@@ -28,7 +28,7 @@ export interface RuntimeBridge {
   scanBytes(name: string, bytes: Uint8Array, config?: ScanToolConfig): Promise<ScanReport>;
   scanLargeBrowserFile(file: File, config?: ScanToolConfig): Promise<ScanReport>;
   scanPath(path: string, config?: ScanToolConfig): Promise<ScanReport>;
-  scanUrl(url: string): Promise<ScanReport>;
+  scanUrl(url: string, config?: ScanToolConfig): Promise<ScanReport>;
   scanTree(rootName: string, entries: VirtualFileInput[], config?: ScanToolConfig): Promise<ScanReport>;
   getExternalTools(): Promise<ExternalToolAvailability[]>;
   openExternalUrl(url: string): Promise<void>;
@@ -505,8 +505,8 @@ class DesktopTauriBridge implements RuntimeBridge {
     return this.tauri.invoke<ScanReport>("scan_path_ipc", { path, config: config || null });
   }
 
-  public scanUrl(url: string): Promise<ScanReport> {
-    return this.tauri.invoke<ScanReport>("scan_url_ipc", { url });
+  public scanUrl(url: string, config?: ScanToolConfig): Promise<ScanReport> {
+    return this.tauri.invoke<ScanReport>("scan_url_ipc", { url, config: config || null });
   }
 
   public scanTree(

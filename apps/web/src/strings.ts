@@ -130,8 +130,7 @@ export const UI_STRINGS = {
   },
   tabs: {
     check: "Check Files",
-    network: "Internet Control",
-    admin: "Admin Rights",
+    controls: "Internet & Admin",
     sandbox: "Safe Sandbox",
   },
   verdicts: {
@@ -142,15 +141,13 @@ export const UI_STRINGS = {
   },
   pageGuides: {
     checkSingle:
-      "Drop any file, archive, shortcut, or folder above, or paste a website link. Deep Scan is active by default and checks every built-in and external tool including VirusTotal.",
+      "Drop any file, archive, shortcut, or folder above, or paste a website link or direct .exe download link. Deep Scan inspects the actual file automatically.",
     checkPrograms:
       "Filter by My Installed Apps or Everything, check one or many programs, and scan them together without launching anything.",
-    network:
-      "Pick one or many programs to block from going online permanently or for a typed custom duration. You can also pause existing firewall blocks temporarily or change Admin Rights at the same time.",
-    admin:
-      "View apps and background tasks holding Administrator access. Remove or pause Admin access on a timer, give temporary Admin rights, and unlock Admin once so Windows does not ask on every click.",
+    controls:
+      "Manage Internet Access and Admin Rights in one place. Filter apps by blocked status, group similar apps together, or change Internet and Admin together on one timer.",
     sandbox:
-      "Run questionable programs inside a locked bubble so they cannot gain Admin rights, read your clipboard, or reach the internet. Put multiple programs into one shared sandbox group and optionally wrap normal .exe launches automatically.",
+      "Run questionable programs inside a locked bubble so they cannot gain Admin rights, read your clipboard, or reach the internet. Filter by wrapped status, group apps by similarity, and save shared rule groups.",
   },
   impossibleTitle: "Desktop or Android App Needed",
   impossibleBody:
@@ -194,6 +191,17 @@ export const UI_STRINGS = {
     vtApiInput: "Paste your optional free VirusTotal API v3 key so inline vendor scores load automatically",
     vtSaveKey: "Save your optional free VirusTotal API key on this PC",
     vtUploadOpen: "Open VirusTotal website in your browser",
+    clearSelection: "Clear every checked program or rule from your selection",
+    controlsProgramSearch: "Search installed programs by name or executable path",
+    controlsStatusFilter: "Show all apps, apps blocked online, apps restricted from Admin, blocked in both, or unrestricted apps",
+    controlsGroupToggle: "Group apps together by shared Internet and Admin status or view one flat list",
+    controlsRefresh: "Reload installed programs, Windows Firewall rules, and Admin status",
+    controlsModeNet: "Change Internet access for selected programs",
+    controlsModeAdmin: "Change Admin rights for selected programs",
+    controlsModeBoth: "Change both Internet access and Admin rights together for selected programs",
+    controlsBothBlockLock: "Block Internet and remove Always-Admin privileges together on selected programs",
+    controlsBothBlockGrant: "Block Internet while granting temporary Admin rights on selected programs",
+    controlsBothAllowRevoke: "Temporarily allow Internet while removing Admin privileges on selected programs",
     netSearchApps: "Filter installed programs by name or executable path",
     netSelectAllApps: "Select or clear all matching programs",
     netManualApp: "Paste or type any program .exe path manually",
@@ -248,7 +256,12 @@ export const UI_STRINGS = {
     sandboxCreateShortcut: "Create a Desktop shortcut labeled (Sandboxed) for safe launching",
     sandboxLaunch: "Open this program once inside the safety sandbox",
     sandboxBrowse: "Browse your PC for another program executable to add",
-    sandboxSelectAllApps: "Select or clear matching installed programs to add to this rule",
+    sandboxSelectAllApps: "Select all matching installed programs in the current view",
+    sandboxStatusFilter: "Filter programs by whether they are already wrapped in a sandbox, permanently wrapped, or unsandboxed",
+    sandboxGroupToggle: "Group apps by sandbox status similarity or view one flat list",
+    sandboxRulesSearch: "Search saved sandbox groups and wrapped programs by name or path",
+    sandboxRulesFilter: "Filter saved sandbox rules by wrap mode or Internet access policy",
+    sandboxRulesGroupToggle: "Group saved rules by custom rule name or by shared safety configuration",
     sandboxSaveGroup: "Save these sandbox rules and wrap every selected program cleanly",
     sandboxRunRule: "Start this program inside its sandbox right now",
     sandboxRemoveRule: "Remove sandbox wrapper and shortcuts for this program",

@@ -1,8 +1,11 @@
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
 use vibeguard_core::Scanner;
-use vibeguard_core::types::{EngineProfile, ScanLimits, Verdict};
+use vibeguard_core::types::{ContentKind, EngineProfile, ScanLimits, ScanToolConfig, Verdict};
 use vibeguard_platform::admin_ctrl::running_elevation_remediation;
 use vibeguard_platform::process_ctrl::{build_process_tree, preview_group_action};
-use vibeguard_platform::resolve::{resolve_scan_target, scan_disk_target};
+use vibeguard_platform::resolve::{resolve_scan_target, scan_disk_target, scan_url_with_config};
 use vibeguard_platform::sandbox::{
     SandboxPolicy, create_sandbox_wrapper_and_shortcut, discover_installed_apps,
     remove_sandbox_rule_artifacts,
@@ -243,4 +246,67 @@ fn scans_current_and_local_dontkwo_repos_without_false_flags() {
 
     let reports_dir = vibeguard_platform::sandbox::preferred_reports_dir();
     assert!(reports_dir.ends_with("reports"));
+}
+
+#[test]
+fn remote_url_scanner_fetches_and_scans_actual_executable_and_flags_html_spoof() {
+
+    let mut valid_pe = vec![0u8; 256];
+    valid_pe[0] = b'M';
+    valid_pe[1] = b'Z';
+    valid_pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+    valid_pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+    valid_pe[0x44..0x46].copy_from_slice(&0x014cu16.to_le_bytes());
+    valid_pe[0x54..0x56].copy_from_slice(&0x00e0u16.to_le_bytes());
+    valid_pe[0x56..0x58].copy_from_slice(&0x0102u16.to_le_bytes());
+    valid_pe[0x58..0x5a].copy_from_slice(&0x010bu16.to_le_bytes());
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind local test server");
+    let addr = listener.local_addr().expect("local addr");
+
+    let handle = std::thread::spawn(move || {
+        for _ in 0..2 {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let n = stream.read(&mut req_buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&req_buf[..n]);
+                if req.contains("/fake.exe") {
+                    let body = b"<!doctype html><html><body>fake download</body></html>";
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(body);
+                } else {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        valid_pe.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&valid_pe);
+                }
+            }
+        }
+    });
+
+    let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()).expect("scanner");
+    let mut cfg = ScanToolConfig::default();
+    cfg.use_defender_cli = false;
+    cfg.use_authenticode = false;
+    cfg.use_circl_hashlookup = false;
+
+    let exe_url = format!("http://{addr}/releases/DemoTool.exe");
+    let pe_rep = scan_url_with_config(&scanner, &exe_url, &cfg).expect("scan real exe link");
+    assert_eq!(pe_rep.detected_type, ContentKind::WindowsPe);
+    assert_eq!(pe_rep.size_bytes, 256);
+    assert!(pe_rep.origin_hint.as_deref().is_some_and(|h| h.contains(&exe_url)));
+    assert_eq!(pe_rep.verdict, Verdict::NoThreatsFound, "findings: {:?}", pe_rep.findings);
+
+    let spoof_url = format!("http://{addr}/fake.exe");
+    let html_rep = scan_url_with_config(&scanner, &spoof_url, &cfg).expect("scan spoofed html link");
+    assert_eq!(html_rep.verdict, Verdict::Suspicious);
+    assert!(html_rep.findings.iter().any(|f| f.id == "URL_HTML_NOT_EXECUTABLE"));
+
+    let _ = handle.join();
 }

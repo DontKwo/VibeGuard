@@ -192,21 +192,18 @@ export function InstalledProgramsPanel({
     return tally;
   }, [installedApps, resultsByPath]);
 
-  const allVisibleSelected =
-    filteredSorted.length > 0 && filteredSorted.every((app) => selectedPaths.has(app.executable_path));
+  const clearSelection = (): void => {
+    setSelectedPaths(new Set());
+  };
 
-  const toggleSelectAll = (): void => {
-    const next = new Set(selectedPaths);
-    if (allVisibleSelected) {
-      for (const app of filteredSorted) {
-        next.delete(app.executable_path);
-      }
-    } else {
+  const selectAllVisible = (): void => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
       for (const app of filteredSorted) {
         next.add(app.executable_path);
       }
-    }
-    setSelectedPaths(next);
+      return next;
+    });
   };
 
   const toggleOne = (exePath: string): void => {
@@ -479,10 +476,20 @@ export function InstalledProgramsPanel({
         <button
           type="button"
           data-testid="programs.select_all"
+          disabled={filteredSorted.length === 0}
           title={UI_STRINGS.tooltips.programsSelectAll}
-          onClick={toggleSelectAll}
+          onClick={selectAllVisible}
         >
-          <span>{allVisibleSelected ? "Clear selection" : `Select all (${filteredSorted.length})`}</span>
+          <span>Select all ({filteredSorted.length})</span>
+        </button>
+        <button
+          type="button"
+          data-testid="programs.clear_selection"
+          disabled={selectedPaths.size === 0}
+          title={UI_STRINGS.tooltips.clearSelection}
+          onClick={clearSelection}
+        >
+          <span>Clear selection ({selectedPaths.size})</span>
         </button>
         <button
           type="button"

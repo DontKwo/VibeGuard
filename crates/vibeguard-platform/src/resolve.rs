@@ -1,14 +1,18 @@
 use std::collections::{BTreeMap, HashSet};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use ureq::Agent;
+use vibeguard_core::recompute_report_verdict;
 use vibeguard_core::Scanner;
 use vibeguard_core::shortcut::parse_shortcut_metadata;
-use vibeguard_core::types::{Finding, ScanReport, ScanToolConfig, Severity, Verdict, VirtualEntry};
+use vibeguard_core::types::{Finding, ScanReport, ScanToolConfig, Severity, ToolCheckResult, Verdict, VirtualEntry};
 
 use crate::external_tools::{RepoPackageQuery, run_external_file_checks, run_external_repo_checks};
 use crate::read_download_origin;
@@ -413,6 +417,240 @@ pub fn scan_disk_target_with_config(
     }
 
     Ok(report)
+}
+
+fn sanitize_download_filename(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("downloaded_target")
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("downloaded_target")
+        .trim()
+        .trim_matches('"');
+    let clean: String = base
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        "downloaded_target.bin".to_string()
+    } else {
+        clean
+    }
+}
+
+fn filename_from_content_disposition(header: &str) -> Option<String> {
+    for part in header.split(';') {
+        let trimmed = part.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("filename=")
+            .or_else(|| trimmed.strip_prefix("FILENAME="))
+        {
+            return Some(sanitize_download_filename(rest.trim_matches('"')));
+        }
+    }
+    None
+}
+
+struct TempDownloadGuard(PathBuf);
+
+impl Drop for TempDownloadGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Inspects an HTTP/HTTPS URL AND fetches remote downloadable payloads (such as `.exe`, `.msi`, `.zip`, `.apk`)
+/// into an unexecuted temporary quarantine scan file so the actual target binary is analyzed locally.
+pub fn scan_url_with_config(
+    scanner: &Scanner,
+    raw_url: &str,
+    config: &ScanToolConfig,
+) -> Result<ScanReport, String> {
+    let mut url_report = scanner.scan_url(raw_url)?;
+    let url = url_report.target_name.clone();
+    let path_part = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(&url)
+        .to_ascii_lowercase();
+
+    let downloadable_suffixes = [
+        ".exe", ".msi", ".scr", ".bat", ".cmd", ".ps1", ".vbs", ".hta", ".apk", ".apks", ".xapk",
+        ".ipa", ".dmg", ".pkg", ".deb", ".rpm", ".appimage", ".run", ".sh", ".zip", ".tar",
+        ".tar.gz", ".tgz", ".gz", ".7z", ".rar", ".iso", ".dll",
+    ];
+    let url_claims_file = downloadable_suffixes.iter().any(|ext| path_part.ends_with(ext));
+
+    let agent: Agent = Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(120)))
+        .max_redirects(5)
+        .http_status_as_error(false)
+        .build()
+        .into();
+
+    let response = match agent
+        .get(&url)
+        .header("User-Agent", "Mozilla/5.0 VibeGuard-Scanner/0.1")
+        .call()
+    {
+        Ok(res) => res,
+        Err(err) => {
+            url_report.tool_checks.push(ToolCheckResult {
+                id: "url_download".to_string(),
+                label: "Remote File Fetch & Scan".to_string(),
+                description: "Downloads remote installers or files safely without executing them.".to_string(),
+                status: "unavailable".to_string(),
+                summary: format!("Could not download target for binary scan ({err}); inspected link structure only."),
+            });
+            return Ok(url_report);
+        }
+    };
+
+    let status_code = response.status().as_u16();
+    if status_code >= 400 {
+        url_report.tool_checks.push(ToolCheckResult {
+            id: "url_download".to_string(),
+            label: "Remote File Fetch & Scan".to_string(),
+            description: "Downloads remote installers or files safely without executing them.".to_string(),
+            status: "unavailable".to_string(),
+            summary: format!("Server returned HTTP {status_code}; inspected link structure only."),
+        });
+        return Ok(url_report);
+    }
+
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let disposition_name = response
+        .headers()
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .and_then(filename_from_content_disposition);
+
+    let is_html_type =
+        content_type.contains("text/html") || content_type.contains("application/xhtml+xml");
+
+    const MAX_REMOTE_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let url_leaf = sanitize_download_filename(url.split('/').next_back().unwrap_or("target.bin"));
+    let file_label = disposition_name.unwrap_or(url_leaf);
+    let temp_path = std::env::temp_dir().join(format!(
+        "vibeguard-url-{}-{stamp}-{file_label}",
+        std::process::id()
+    ));
+    let _cleanup_guard = TempDownloadGuard(temp_path.clone());
+
+    let mut file = std::fs::File::create(&temp_path)
+        .map_err(|err| format!("Failed creating temporary scan file: {err}"))?;
+    let mut reader = response.into_body().into_reader();
+    let mut buf = [0u8; 64 * 1024];
+    let mut sniff_head = Vec::with_capacity(512);
+    let mut total_written: u64 = 0;
+    let mut download_truncated = false;
+    loop {
+        let read_n = reader
+            .read(&mut buf)
+            .map_err(|err| format!("Failed reading remote payload: {err}"))?;
+        if read_n == 0 {
+            break;
+        }
+        if sniff_head.len() < 512 {
+            let take = (512 - sniff_head.len()).min(read_n);
+            sniff_head.extend_from_slice(&buf[..take]);
+        }
+        let next_total = total_written.saturating_add(read_n as u64);
+        if next_total > MAX_REMOTE_DOWNLOAD_BYTES {
+            download_truncated = true;
+            break;
+        }
+        file.write_all(&buf[..read_n])
+            .map_err(|err| format!("Failed buffering remote payload: {err}"))?;
+        total_written = next_total;
+    }
+    let _ = file.flush();
+    drop(file);
+
+    let head_text = String::from_utf8_lossy(&sniff_head).trim_start().to_ascii_lowercase();
+    let looks_like_html_body = is_html_type
+        && (head_text.starts_with("<!doctype html") || head_text.starts_with("<html"));
+    let is_webpage_only = looks_like_html_body || (is_html_type && !url_claims_file);
+
+    if is_webpage_only {
+        if url_claims_file {
+            url_report.findings.push(Finding {
+                id: "URL_HTML_NOT_EXECUTABLE".to_string(),
+                severity: Severity::High,
+                category: "url_deception".to_string(),
+                title: "Download link served an HTML webpage instead of the expected file".to_string(),
+                detail: "The URL ends in an executable or installer extension, but the server returned an HTML webpage instead of a program binary.".to_string(),
+                path: url.clone(),
+            });
+            recompute_report_verdict(&mut url_report);
+        }
+        url_report.tool_checks.push(ToolCheckResult {
+            id: "url_download".to_string(),
+            label: "Remote File Fetch & Scan".to_string(),
+            description: "Checks whether a web link points to a webpage or downloadable file.".to_string(),
+            status: "clean".to_string(),
+            summary: "Target is an HTML webpage rather than a downloadable file.".to_string(),
+        });
+        return Ok(url_report);
+    }
+
+    let mut file_report = scanner.scan_file_path_with_config(
+        &file_label,
+        &temp_path,
+        Some(format!("Downloaded from {url}")),
+        &[],
+        config,
+    )?;
+    run_external_file_checks(&mut file_report, &temp_path, config);
+
+    // Preserve URL structure check results and elevate any dangerous URL warnings (spoof/HTTP binary).
+    for tc in url_report.tool_checks {
+        if !file_report.tool_checks.iter().any(|existing| existing.id == tc.id) {
+            file_report.tool_checks.push(tc);
+        }
+    }
+    file_report.tool_checks.push(ToolCheckResult {
+        id: "url_download".to_string(),
+        label: "Remote File Fetch & Scan".to_string(),
+        description: "Downloads remote installers or files safely without executing them.".to_string(),
+        status: if download_truncated { "warning" } else { "clean" }.to_string(),
+        summary: if download_truncated {
+            format!("Downloaded first 512 MB of '{file_label}' and scanned locally without executing.")
+        } else {
+            format!("Downloaded '{file_label}' ({total_written} bytes) and inspected full file locally.")
+        },
+    });
+    for url_finding in url_report.findings {
+        if matches!(
+            url_finding.severity,
+            Severity::Malicious | Severity::High | Severity::Medium
+        ) {
+            file_report.findings.push(url_finding);
+        }
+    }
+    if download_truncated && file_report.truncated_reason.is_none() {
+        file_report.truncated_reason =
+            Some("Remote file exceeded the 512 MB download scan cap.".to_string());
+    }
+    recompute_report_verdict(&mut file_report);
+    Ok(file_report)
 }
 
 fn collect_directory_tree(

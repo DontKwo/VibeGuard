@@ -171,23 +171,68 @@ pub fn detect_external_tools() -> Vec<ExternalToolAvailability> {
     ]
 }
 
-/// Runs configured external local and online checks against a file on disk cleanly.
+/// Runs configured external local and online checks against a file on disk concurrently.
 pub fn run_external_file_checks(
     report: &mut ScanReport,
     disk_path: &Path,
     config: &ScanToolConfig,
 ) {
-    if config.use_authenticode {
-        run_authenticode_check(report, disk_path);
-    }
-    if config.use_defender_cli {
-        run_defender_cli_check(report, disk_path);
-    }
-    if config.use_clamav_cli {
-        run_clamav_cli_check(report, disk_path);
-    }
-    if config.use_circl_hashlookup && !report.sha256.is_empty() {
-        run_circl_hash_check(report);
+    let sha256 = report.sha256.clone();
+    let target_name = report.target_name.clone();
+
+    let (auth_findings, auth_checks, auth_valid) = std::thread::scope(|scope| {
+        let auth_handle = config.use_authenticode.then(|| {
+            scope.spawn(|| collect_authenticode_check(&target_name, disk_path))
+        });
+        let defender_handle = config.use_defender_cli.then(|| {
+            scope.spawn(|| collect_defender_cli_check(&target_name, disk_path))
+        });
+        let clam_handle = config.use_clamav_cli.then(|| {
+            scope.spawn(|| collect_clamav_cli_check(&target_name, disk_path))
+        });
+        let circl_handle = (config.use_circl_hashlookup && !sha256.is_empty()).then(|| {
+            scope.spawn(|| collect_circl_hash_check(&sha256))
+        });
+
+        let mut extra_findings = Vec::new();
+        let mut extra_checks = Vec::new();
+        let mut is_valid_signed = false;
+
+        if let Some(h) = auth_handle
+            && let Ok((findings, checks, valid)) = h.join()
+        {
+            extra_findings.extend(findings);
+            extra_checks.extend(checks);
+            is_valid_signed = valid;
+        }
+        if let Some(h) = defender_handle
+            && let Ok((findings, checks)) = h.join()
+        {
+            extra_findings.extend(findings);
+            extra_checks.extend(checks);
+        }
+        if let Some(h) = clam_handle
+            && let Ok((findings, checks)) = h.join()
+        {
+            extra_findings.extend(findings);
+            extra_checks.extend(checks);
+        }
+        if let Some(h) = circl_handle
+            && let Ok(checks) = h.join()
+        {
+            extra_checks.extend(checks);
+        }
+        (extra_findings, extra_checks, is_valid_signed)
+    });
+
+    report.findings.extend(auth_findings);
+    report.tool_checks.extend(auth_checks);
+    if auth_valid {
+        // Windows Catalog-signed OS/Office apps have valid Authenticode trust even without embedded PE certs.
+        report.findings.retain(|f| f.id != "BIN_UNSIGNED");
+        if let Some(ref mut bin) = report.binary_info {
+            bin.has_embedded_signature = true;
+        }
     }
     recompute_report_verdict(report);
 }
@@ -346,7 +391,10 @@ pub fn run_external_repo_checks(
     }
 }
 
-fn run_authenticode_check(report: &mut ScanReport, disk_path: &Path) {
+fn collect_authenticode_check(target_name: &str, disk_path: &Path) -> (Vec<Finding>, Vec<ToolCheckResult>, bool) {
+    let mut findings = Vec::new();
+    let mut checks = Vec::new();
+    let mut is_valid = false;
     #[cfg(target_os = "windows")]
     {
         let ext = disk_path
@@ -355,7 +403,7 @@ fn run_authenticode_check(report: &mut ScanReport, disk_path: &Path) {
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
         if !matches!(ext.as_str(), "exe" | "dll" | "msi" | "sys" | "ps1" | "cab" | "cat") {
-            return;
+            return (findings, checks, is_valid);
         }
         let escaped = disk_path.display().to_string().replace('\'', "''");
         let ps = format!(
@@ -365,17 +413,18 @@ fn run_authenticode_check(report: &mut ScanReport, disk_path: &Path) {
         cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]);
         cmd.creation_flags(CREATE_NO_WINDOW);
         let Ok(out) = cmd.output() else {
-            return;
+            return (findings, checks, is_valid);
         };
         if !out.status.success() {
-            return;
+            return (findings, checks, is_valid);
         }
         let text = String::from_utf8_lossy(&out.stdout);
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(text.trim()) {
             let status = json["status"].as_str().unwrap_or("Unknown");
             let subject = json["subject"].as_str().unwrap_or("");
             if status == "Valid" {
-                report.tool_checks.push(ToolCheckResult {
+                is_valid = true;
+                checks.push(ToolCheckResult {
                     id: "authenticode".to_string(),
                     label: "Digital Publisher Verification".to_string(),
                     description: "Checks if Windows trusts the app publisher's digital signature.".to_string(),
@@ -387,15 +436,15 @@ fn run_authenticode_check(report: &mut ScanReport, disk_path: &Path) {
                     },
                 });
             } else if matches!(status, "HashMismatch" | "NotTrusted") {
-                report.findings.push(Finding {
+                findings.push(Finding {
                     id: "AUTHENTICODE_INVALID".to_string(),
                     severity: Severity::High,
                     category: "signature".to_string(),
                     title: format!("Digital signature failed verification ({status})"),
                     detail: "The app's publisher certificate was altered or explicitly untrusted by Windows.".to_string(),
-                    path: report.target_name.clone(),
+                    path: target_name.to_string(),
                 });
-                report.tool_checks.push(ToolCheckResult {
+                checks.push(ToolCheckResult {
                     id: "authenticode".to_string(),
                     label: "Digital Publisher Verification".to_string(),
                     description: "Checks if Windows trusts the app publisher's digital signature.".to_string(),
@@ -403,7 +452,7 @@ fn run_authenticode_check(report: &mut ScanReport, disk_path: &Path) {
                     summary: format!("Signature status: {status}"),
                 });
             } else {
-                report.tool_checks.push(ToolCheckResult {
+                checks.push(ToolCheckResult {
                     id: "authenticode".to_string(),
                     label: "Digital Publisher Verification".to_string(),
                     description: "Checks if Windows trusts the app publisher's digital signature.".to_string(),
@@ -415,20 +464,23 @@ fn run_authenticode_check(report: &mut ScanReport, disk_path: &Path) {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (report, disk_path);
+        let _ = (target_name, disk_path);
     }
+    (findings, checks, is_valid)
 }
 
-fn run_defender_cli_check(report: &mut ScanReport, disk_path: &Path) {
+fn collect_defender_cli_check(target_name: &str, disk_path: &Path) -> (Vec<Finding>, Vec<ToolCheckResult>) {
+    let mut findings = Vec::new();
+    let mut checks = Vec::new();
     let Some(mpcmd) = find_windows_defender_cli() else {
-        report.tool_checks.push(ToolCheckResult {
+        checks.push(ToolCheckResult {
             id: "defender_cli".to_string(),
             label: "Microsoft Defender Second Opinion".to_string(),
             description: "Runs Microsoft Defender on the file quietly without executing it.".to_string(),
             status: "unavailable".to_string(),
             summary: "Microsoft Defender CLI not available on this OS.".to_string(),
         });
-        return;
+        return (findings, checks);
     };
 
     #[cfg(target_os = "windows")]
@@ -443,7 +495,7 @@ fn run_defender_cli_check(report: &mut ScanReport, disk_path: &Path) {
                 let code = out.status.code().unwrap_or(1);
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 if code == 0 {
-                    report.tool_checks.push(ToolCheckResult {
+                    checks.push(ToolCheckResult {
                         id: "defender_cli".to_string(),
                         label: "Microsoft Defender Second Opinion".to_string(),
                         description: "Checked using Microsoft Defender signatures.".to_string(),
@@ -451,15 +503,15 @@ fn run_defender_cli_check(report: &mut ScanReport, disk_path: &Path) {
                         summary: "Microsoft Defender found 0 threats.".to_string(),
                     });
                 } else if code == 2 {
-                    report.findings.push(Finding {
+                    findings.push(Finding {
                         id: "DEFENDER_THREAT_FOUND".to_string(),
                         severity: Severity::Malicious,
                         category: "external_av".to_string(),
                         title: "Microsoft Defender detected a threat".to_string(),
                         detail: stdout.lines().take(4).collect::<Vec<_>>().join(" "),
-                        path: report.target_name.clone(),
+                        path: target_name.to_string(),
                     });
-                    report.tool_checks.push(ToolCheckResult {
+                    checks.push(ToolCheckResult {
                         id: "defender_cli".to_string(),
                         label: "Microsoft Defender Second Opinion".to_string(),
                         description: "Checked using Microsoft Defender signatures.".to_string(),
@@ -467,7 +519,7 @@ fn run_defender_cli_check(report: &mut ScanReport, disk_path: &Path) {
                         summary: "Microsoft Defender flagged this file as harmful.".to_string(),
                     });
                 } else {
-                    report.tool_checks.push(ToolCheckResult {
+                    checks.push(ToolCheckResult {
                         id: "defender_cli".to_string(),
                         label: "Microsoft Defender Second Opinion".to_string(),
                         description: "Checked using Microsoft Defender signatures.".to_string(),
@@ -477,7 +529,7 @@ fn run_defender_cli_check(report: &mut ScanReport, disk_path: &Path) {
                 }
             }
             Err(err) => {
-                report.tool_checks.push(ToolCheckResult {
+                checks.push(ToolCheckResult {
                     id: "defender_cli".to_string(),
                     label: "Microsoft Defender Second Opinion".to_string(),
                     description: "Checked using Microsoft Defender signatures.".to_string(),
@@ -489,20 +541,23 @@ fn run_defender_cli_check(report: &mut ScanReport, disk_path: &Path) {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (mpcmd, disk_path);
+        let _ = (mpcmd, target_name, disk_path);
     }
+    (findings, checks)
 }
 
-fn run_clamav_cli_check(report: &mut ScanReport, disk_path: &Path) {
+fn collect_clamav_cli_check(target_name: &str, disk_path: &Path) -> (Vec<Finding>, Vec<ToolCheckResult>) {
+    let mut findings = Vec::new();
+    let mut checks = Vec::new();
     let Some(bin) = find_clamav_cli() else {
-        report.tool_checks.push(ToolCheckResult {
+        checks.push(ToolCheckResult {
             id: "clamav_cli".to_string(),
             label: "ClamAV Antivirus Engine".to_string(),
             description: "Checks against ClamAV malware database if installed.".to_string(),
             status: "unavailable".to_string(),
             summary: "ClamAV is not installed on this device (optional).".to_string(),
         });
-        return;
+        return (findings, checks);
     };
 
     let mut cmd = Command::new(&bin);
@@ -516,7 +571,7 @@ fn run_clamav_cli_check(report: &mut ScanReport, disk_path: &Path) {
             let code = out.status.code().unwrap_or(2);
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if code == 0 {
-                report.tool_checks.push(ToolCheckResult {
+                checks.push(ToolCheckResult {
                     id: "clamav_cli".to_string(),
                     label: "ClamAV Antivirus Engine".to_string(),
                     description: "Checked with local ClamAV malware database.".to_string(),
@@ -524,15 +579,15 @@ fn run_clamav_cli_check(report: &mut ScanReport, disk_path: &Path) {
                     summary: format!("ClamAV ({bin}) found 0 threats."),
                 });
             } else if code == 1 {
-                report.findings.push(Finding {
+                findings.push(Finding {
                     id: "CLAMAV_SIGNATURE_MATCH".to_string(),
                     severity: Severity::Malicious,
                     category: "external_av".to_string(),
                     title: "ClamAV signature match detected".to_string(),
                     detail: stdout,
-                    path: report.target_name.clone(),
+                    path: target_name.to_string(),
                 });
-                report.tool_checks.push(ToolCheckResult {
+                checks.push(ToolCheckResult {
                     id: "clamav_cli".to_string(),
                     label: "ClamAV Antivirus Engine".to_string(),
                     description: "Checked with local ClamAV malware database.".to_string(),
@@ -540,7 +595,7 @@ fn run_clamav_cli_check(report: &mut ScanReport, disk_path: &Path) {
                     summary: "ClamAV matched a malware signature.".to_string(),
                 });
             } else {
-                report.tool_checks.push(ToolCheckResult {
+                checks.push(ToolCheckResult {
                     id: "clamav_cli".to_string(),
                     label: "ClamAV Antivirus Engine".to_string(),
                     description: "Checks against ClamAV malware database.".to_string(),
@@ -550,7 +605,7 @@ fn run_clamav_cli_check(report: &mut ScanReport, disk_path: &Path) {
             }
         }
         Err(err) => {
-            report.tool_checks.push(ToolCheckResult {
+            checks.push(ToolCheckResult {
                 id: "clamav_cli".to_string(),
                 label: "ClamAV Antivirus Engine".to_string(),
                 description: "Checks against ClamAV malware database.".to_string(),
@@ -559,12 +614,14 @@ fn run_clamav_cli_check(report: &mut ScanReport, disk_path: &Path) {
             });
         }
     }
+    (findings, checks)
 }
 
-fn run_circl_hash_check(report: &mut ScanReport) {
-    let clean_hash = report.sha256.trim().to_ascii_lowercase();
+fn collect_circl_hash_check(clean_hash_raw: &str) -> Vec<ToolCheckResult> {
+    let mut checks = Vec::new();
+    let clean_hash = clean_hash_raw.trim().to_ascii_lowercase();
     if clean_hash.len() != 64 {
-        return;
+        return checks;
     }
     let endpoint = format!("https://hashlookup.circl.lu/lookup/sha256/{clean_hash}");
     let agent: Agent = Agent::config_builder()
@@ -581,7 +638,7 @@ fn run_circl_hash_check(report: &mut ScanReport) {
                 .as_str()
                 .or_else(|| parsed["FileName"].as_str())
                 .unwrap_or("Official registered software release");
-            report.tool_checks.push(ToolCheckResult {
+            checks.push(ToolCheckResult {
                 id: "circl_hashlookup".to_string(),
                 label: "CIRCL Known-Software Lookup".to_string(),
                 description: "Matches exact file fingerprints against known official OS/app releases.".to_string(),
@@ -590,7 +647,7 @@ fn run_circl_hash_check(report: &mut ScanReport) {
             });
         }
         Ok(res) if res.status().as_u16() == 404 => {
-            report.tool_checks.push(ToolCheckResult {
+            checks.push(ToolCheckResult {
                 id: "circl_hashlookup".to_string(),
                 label: "CIRCL Known-Software Lookup".to_string(),
                 description: "Matches exact file fingerprints against known official OS/app releases.".to_string(),
@@ -599,7 +656,7 @@ fn run_circl_hash_check(report: &mut ScanReport) {
             });
         }
         Ok(res) => {
-            report.tool_checks.push(ToolCheckResult {
+            checks.push(ToolCheckResult {
                 id: "circl_hashlookup".to_string(),
                 label: "CIRCL Known-Software Lookup".to_string(),
                 description: "Matches exact file fingerprints against known official OS/app releases.".to_string(),
@@ -608,7 +665,7 @@ fn run_circl_hash_check(report: &mut ScanReport) {
             });
         }
         Err(err) => {
-            report.tool_checks.push(ToolCheckResult {
+            checks.push(ToolCheckResult {
                 id: "circl_hashlookup".to_string(),
                 label: "CIRCL Known-Software Lookup".to_string(),
                 description: "Matches exact file fingerprints against known official OS/app releases.".to_string(),
@@ -617,4 +674,5 @@ fn run_circl_hash_check(report: &mut ScanReport) {
             });
         }
     }
+    checks
 }

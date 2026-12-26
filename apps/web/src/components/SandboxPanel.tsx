@@ -1,5 +1,17 @@
 import React, { useMemo, useState } from "react";
-import { FolderSearch, Lock, Play, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  FolderSearch,
+  Layers,
+  Lock,
+  Play,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
+import { normalizeExeKey } from "../lib/pathNorm";
 import { SANDBOX_STRENGTH_LABELS, UI_STRINGS } from "../strings";
 import type {
   AppDiscoveryTier,
@@ -9,11 +21,35 @@ import type {
 } from "../types";
 import { AppTierSelect } from "./AppTierSelect";
 import {
+  ExpandMorph,
   InfoGuideButton,
   RubberBandScroll,
   WheelSafeNumberInput,
   useConfirmPulse,
 } from "./MotionPrimitives";
+
+type SandboxStatusFilter = "all" | "sandboxed_any" | "permanent_exe" | "shortcut_only" | "unsandboxed";
+type SandboxBucket = "permanent_exe" | "shortcut_only" | "unsandboxed";
+
+const SANDBOX_BUCKET_ORDER: SandboxBucket[] = ["permanent_exe", "shortcut_only", "unsandboxed"];
+
+const SANDBOX_BUCKET_META: Record<SandboxBucket, { label: string; bg: string; fg: string }> = {
+  permanent_exe: {
+    label: "Normal .EXE Permanently Wrapped",
+    bg: "var(--ui-success-soft)",
+    fg: "var(--ui-success)",
+  },
+  shortcut_only: {
+    label: "Safe Shortcut Wrapper Ready",
+    bg: "var(--ui-accent-soft)",
+    fg: "var(--ui-accent)",
+  },
+  unsandboxed: {
+    label: "Not Sandboxed Yet",
+    bg: "var(--ui-surface-2)",
+    fg: "var(--ui-muted)",
+  },
+};
 
 export function SandboxPanel({
   sandboxInfo,
@@ -93,6 +129,18 @@ export function SandboxPanel({
   onRemoveRule: (rule: SandboxAppRule) => Promise<void>;
 }): React.ReactElement {
   const [appSearch, setAppSearch] = useState<string>("");
+  const [statusFilter, setStatusFilter] = useState<SandboxStatusFilter>("all");
+  const [groupedApps, setGroupedApps] = useState<boolean>(true);
+  const [expandedBuckets, setExpandedBuckets] = useState<Record<SandboxBucket, boolean>>({
+    permanent_exe: true,
+    shortcut_only: true,
+    unsandboxed: true,
+  });
+  const [rulesSearch, setRulesSearch] = useState<string>("");
+  const [rulesFilter, setRulesFilter] = useState<
+    "all" | "permanent_exe" | "shortcut_only" | "net_blocked" | "net_allowed"
+  >("all");
+  const [groupRulesBySimilarity, setGroupRulesBySimilarity] = useState<boolean>(false);
   const [selectedPrograms, setSelectedPrograms] = useState<Set<string>>(new Set());
   const { pulseProps, triggerPulse } = useConfirmPulse();
 
@@ -100,32 +148,76 @@ export function SandboxPanel({
     SANDBOX_STRENGTH_LABELS[sandboxInfo?.strength || "app_container_restricted"] ||
     SANDBOX_STRENGTH_LABELS.app_container_restricted;
 
+  const sandboxByNormExe = useMemo(() => {
+    const map = new Map<string, SandboxAppRule>();
+    for (const rule of sandboxApps) {
+      const key = normalizeExeKey(rule.executable_path);
+      if (key) {
+        map.set(key, rule);
+      }
+    }
+    return map;
+  }, [sandboxApps]);
+
+  const bucketForApp = useMemo(() => {
+    return (app: InstalledAppCandidate): SandboxBucket => {
+      const rule = sandboxByNormExe.get(normalizeExeKey(app.executable_path));
+      if (!rule) {
+        return "unsandboxed";
+      }
+      return rule.ifeo_intercept_enabled ? "permanent_exe" : "shortcut_only";
+    };
+  }, [sandboxByNormExe]);
+
+  const appBucketCounts = useMemo(() => {
+    const tally: Record<SandboxBucket, number> = {
+      permanent_exe: 0,
+      shortcut_only: 0,
+      unsandboxed: 0,
+    };
+    for (const app of installedApps) {
+      tally[bucketForApp(app)] += 1;
+    }
+    return tally;
+  }, [installedApps, bucketForApp]);
+
   const matchingApps = useMemo(() => {
     const q = appSearch.trim().toLowerCase();
-    return q
-      ? installedApps.filter(
-          (a) =>
-            a.name.toLowerCase().includes(q) || a.executable_path.toLowerCase().includes(q),
-        )
-      : installedApps;
-  }, [installedApps, appSearch]);
-
-  const allVisibleSelected =
-    matchingApps.length > 0 &&
-    matchingApps.every((app) => selectedPrograms.has(app.executable_path));
-
-  const toggleAllVisible = (): void => {
-    const next = new Set(selectedPrograms);
-    if (allVisibleSelected) {
-      for (const app of matchingApps) {
-        next.delete(app.executable_path);
+    return installedApps.filter((a) => {
+      if (q) {
+        const hay = `${a.name} ${a.executable_path}`.toLowerCase();
+        if (!hay.includes(q)) {
+          return false;
+        }
       }
-    } else {
+      const bucket = bucketForApp(a);
+      switch (statusFilter) {
+        case "sandboxed_any":
+          return bucket !== "unsandboxed";
+        case "permanent_exe":
+          return bucket === "permanent_exe";
+        case "shortcut_only":
+          return bucket === "shortcut_only";
+        case "unsandboxed":
+          return bucket === "unsandboxed";
+        case "all":
+          return true;
+      }
+    });
+  }, [installedApps, appSearch, statusFilter, bucketForApp]);
+
+  const selectAllVisible = (): void => {
+    setSelectedPrograms((prev) => {
+      const next = new Set(prev);
       for (const app of matchingApps) {
         next.add(app.executable_path);
       }
-    }
-    setSelectedPrograms(next);
+      return next;
+    });
+  };
+
+  const clearSelection = (): void => {
+    setSelectedPrograms(new Set());
   };
 
   const toggleOneApp = (exePath: string): void => {
@@ -156,16 +248,88 @@ export function SandboxPanel({
     return out;
   }, [installedApps, selectedPrograms, sandboxExe]);
 
+  const filteredSavedRules = useMemo(() => {
+    const q = rulesSearch.trim().toLowerCase();
+    return sandboxApps.filter((rule) => {
+      if (q) {
+        const hay = `${rule.app_name} ${rule.group_name || ""} ${rule.executable_path} ${rule.preset}`.toLowerCase();
+        if (!hay.includes(q)) {
+          return false;
+        }
+      }
+      switch (rulesFilter) {
+        case "permanent_exe":
+          return rule.ifeo_intercept_enabled;
+        case "shortcut_only":
+          return !rule.ifeo_intercept_enabled;
+        case "net_blocked":
+          return !rule.allow_network;
+        case "net_allowed":
+          return rule.allow_network;
+        case "all":
+          return true;
+      }
+    });
+  }, [sandboxApps, rulesSearch, rulesFilter]);
+
   const groupedSavedRules = useMemo(() => {
     const map = new Map<string, SandboxAppRule[]>();
-    for (const rule of sandboxApps) {
-      const key = rule.group_name?.trim() || rule.app_name;
+    for (const rule of filteredSavedRules) {
+      const key = groupRulesBySimilarity
+        ? `${rule.allow_network ? "Internet Allowed" : "Internet Blocked"} | ${rule.ifeo_intercept_enabled ? "Normal .EXE Wrapped" : "Shortcut Wrapper"} | ${rule.memory_limit_mb} MB`
+        : rule.group_name?.trim() || rule.app_name;
       const list = map.get(key) || [];
       list.push(rule);
       map.set(key, list);
     }
     return Array.from(map.entries());
-  }, [sandboxApps]);
+  }, [filteredSavedRules, groupRulesBySimilarity]);
+
+  const renderAppRow = (app: InstalledAppCandidate): React.ReactElement => {
+    const checked = selectedPrograms.has(app.executable_path);
+    const existingRule = sandboxByNormExe.get(normalizeExeKey(app.executable_path));
+    return (
+      <label
+        key={app.executable_path}
+        className="flex cursor-pointer items-center gap-3 px-3 py-2 text-xs hover:bg-[var(--ui-surface-2)]"
+      >
+        <input
+          type="checkbox"
+          data-testid="sandbox.program_checkbox"
+          checked={checked}
+          aria-label={`Add ${app.name} to sandbox rule`}
+          title={`Include or exclude ${app.name} from this sandbox group`}
+          onChange={(): void => toggleOneApp(app.executable_path)}
+          className="h-5 w-5 shrink-0"
+        />
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium text-[var(--ui-text)]">{app.name}</span>
+            {existingRule && (
+              <span
+                className="rounded-md px-1.5 py-0.5 text-xs font-semibold"
+                style={{
+                  backgroundColor: existingRule.ifeo_intercept_enabled
+                    ? "var(--ui-success-soft)"
+                    : "var(--ui-accent-soft)",
+                  color: existingRule.ifeo_intercept_enabled
+                    ? "var(--ui-success)"
+                    : "var(--ui-accent)",
+                }}
+              >
+                {existingRule.ifeo_intercept_enabled
+                  ? `Wrapped (${existingRule.group_name || existingRule.app_name})`
+                  : `Shortcut (${existingRule.group_name || existingRule.app_name})`}
+              </span>
+            )}
+          </div>
+          <div className="vg-mono truncate text-xs text-[var(--ui-muted)]">
+            {app.executable_path}
+          </div>
+        </div>
+      </label>
+    );
+  };
 
   const applyPreset = (preset: string): void => {
     onChangePreset(preset);
@@ -246,45 +410,129 @@ export function SandboxPanel({
                 className="vg-search-input w-full"
               />
             </div>
+            <select
+              id="sandbox.status_filter"
+              data-testid="sandbox.status_filter"
+              aria-label="Filter programs by sandbox status"
+              title={UI_STRINGS.tooltips.sandboxStatusFilter}
+              value={statusFilter}
+              onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void =>
+                setStatusFilter(ev.target.value as SandboxStatusFilter)
+              }
+            >
+              <option value="all">All apps ({installedApps.length})</option>
+              <option value="sandboxed_any">
+                Already sandboxed ({appBucketCounts.permanent_exe + appBucketCounts.shortcut_only})
+              </option>
+              <option value="permanent_exe">
+                Permanent .EXE wrapped ({appBucketCounts.permanent_exe})
+              </option>
+              <option value="shortcut_only">
+                Shortcut wrapper only ({appBucketCounts.shortcut_only})
+              </option>
+              <option value="unsandboxed">Not sandboxed yet ({appBucketCounts.unsandboxed})</option>
+            </select>
             <button
               type="button"
-              data-testid="sandbox.select_all_apps"
-              title={UI_STRINGS.tooltips.sandboxSelectAllApps}
-              onClick={toggleAllVisible}
+              data-testid="sandbox.group_toggle"
+              title={UI_STRINGS.tooltips.sandboxGroupToggle}
+              onClick={(): void => setGroupedApps((prev) => !prev)}
             >
-              <span>
-                {allVisibleSelected ? "Clear selection" : `Select all (${matchingApps.length})`}
-              </span>
+              <Layers className="h-4 w-4" aria-hidden="true" />
+              <span>{groupedApps ? "Flat list" : "Group by status"}</span>
             </button>
           </div>
 
-          <RubberBandScroll className="max-h-48 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-2)]/30 divide-y divide-[var(--ui-border)]">
-            {matchingApps.map((app) => {
-              const checked = selectedPrograms.has(app.executable_path);
-              return (
-                <label
-                  key={app.executable_path}
-                  className="flex cursor-pointer items-center gap-3 px-3 py-2 text-xs hover:bg-[var(--ui-surface-2)]"
-                >
-                  <input
-                    type="checkbox"
-                    data-testid="sandbox.program_checkbox"
-                    checked={checked}
-                    aria-label={`Add ${app.name} to sandbox rule`}
-                    title={`Include or exclude ${app.name} from this sandbox group`}
-                    onChange={(): void => toggleOneApp(app.executable_path)}
-                    className="h-5 w-5 shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium text-[var(--ui-text)]">{app.name}</div>
-                    <div className="vg-mono truncate text-xs text-[var(--ui-muted)]">
-                      {app.executable_path}
-                    </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="sandbox.select_all_apps"
+              disabled={matchingApps.length === 0}
+              title={UI_STRINGS.tooltips.sandboxSelectAllApps}
+              onClick={selectAllVisible}
+            >
+              <span>Select all ({matchingApps.length})</span>
+            </button>
+            <button
+              type="button"
+              data-testid="sandbox.clear_selection"
+              disabled={selectedPrograms.size === 0}
+              title={UI_STRINGS.tooltips.clearSelection}
+              onClick={clearSelection}
+            >
+              <span>Clear selection ({selectedPrograms.size})</span>
+            </button>
+          </div>
+
+          {matchingApps.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-2)]/30 p-3 text-xs">
+              <span className="text-[var(--ui-muted)]">No programs matched your sandbox filter.</span>
+              <button
+                type="button"
+                data-testid="sandbox.reset_filters"
+                title="Reset sandbox app filters"
+                onClick={(): void => {
+                  setAppSearch("");
+                  setStatusFilter("all");
+                }}
+              >
+                <span>Reset filters</span>
+              </button>
+            </div>
+          ) : groupedApps ? (
+            <RubberBandScroll className="max-h-60 space-y-2 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-2)]/20 p-2">
+              {SANDBOX_BUCKET_ORDER.map((bucket) => {
+                const items = matchingApps.filter((app) => bucketForApp(app) === bucket);
+                if (items.length === 0) {
+                  return null;
+                }
+                const meta = SANDBOX_BUCKET_META[bucket];
+                const isOpen = expandedBuckets[bucket];
+                return (
+                  <div
+                    key={bucket}
+                    className="overflow-hidden rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)]"
+                  >
+                    <button
+                      type="button"
+                      data-testid="sandbox.group_header"
+                      data-bucket={bucket}
+                      aria-expanded={isOpen}
+                      title={`Expand or collapse ${meta.label}`}
+                      onClick={(): void =>
+                        setExpandedBuckets((prev) => ({ ...prev, [bucket]: !prev[bucket] }))
+                      }
+                      className="flex w-full items-center justify-between rounded-none border-0 bg-[var(--ui-surface-2)]/70 px-3 py-2.5"
+                    >
+                      <span className="flex items-center gap-2 text-xs font-semibold">
+                        {isOpen ? (
+                          <ChevronDown className="h-4 w-4 text-[var(--ui-muted)]" aria-hidden="true" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4 text-[var(--ui-muted)]" aria-hidden="true" />
+                        )}
+                        <span>{meta.label}</span>
+                        <span
+                          className="rounded-md px-2 py-0.5 text-xs font-semibold"
+                          style={{ backgroundColor: meta.bg, color: meta.fg }}
+                        >
+                          {items.length}
+                        </span>
+                      </span>
+                    </button>
+                    <ExpandMorph open={isOpen}>
+                      <div className="divide-y divide-[var(--ui-border)]">
+                        {items.map((app) => renderAppRow(app))}
+                      </div>
+                    </ExpandMorph>
                   </div>
-                </label>
-              );
-            })}
-          </RubberBandScroll>
+                );
+              })}
+            </RubberBandScroll>
+          ) : (
+            <RubberBandScroll className="max-h-48 divide-y divide-[var(--ui-border)] rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-2)]/30">
+              {matchingApps.map((app) => renderAppRow(app))}
+            </RubberBandScroll>
+          )}
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <input
@@ -614,10 +862,76 @@ export function SandboxPanel({
       </form>
 
       <div className="rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-5 space-y-4">
-        <strong className="text-sm font-semibold">
-          Saved Always-Sandbox Rules ({sandboxApps.length} wrapped programs across {groupedSavedRules.length}{" "}
-          {groupedSavedRules.length === 1 ? "rule group" : "rule groups"})
-        </strong>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <strong className="text-sm font-semibold">
+            Saved Always-Sandbox Rules ({sandboxApps.length} wrapped programs across {groupedSavedRules.length}{" "}
+            {groupedSavedRules.length === 1 ? "group" : "groups"})
+          </strong>
+          {sandboxApps.length > 0 && (
+            <button
+              type="button"
+              data-testid="sandbox.rules_group_toggle"
+              title={UI_STRINGS.tooltips.sandboxRulesGroupToggle}
+              onClick={(): void => setGroupRulesBySimilarity((prev) => !prev)}
+            >
+              <Layers className="h-4 w-4" aria-hidden="true" />
+              <span>{groupRulesBySimilarity ? "Group by rule name" : "Group by rule similarity"}</span>
+            </button>
+          )}
+        </div>
+
+        {sandboxApps.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-48 flex-1">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ui-muted)]"
+                aria-hidden="true"
+              />
+              <input
+                id="sandbox.rules_search"
+                data-testid="sandbox.rules_search"
+                type="search"
+                value={rulesSearch}
+                aria-label="Search saved sandbox rules"
+                title={UI_STRINGS.tooltips.sandboxRulesSearch}
+                placeholder="Search saved sandbox groups or apps..."
+                onChange={(ev: React.ChangeEvent<HTMLInputElement>): void => setRulesSearch(ev.target.value)}
+                className="vg-search-input w-full"
+              />
+            </div>
+            <select
+              id="sandbox.rules_filter"
+              data-testid="sandbox.rules_filter"
+              aria-label="Filter saved sandbox rules"
+              title={UI_STRINGS.tooltips.sandboxRulesFilter}
+              value={rulesFilter}
+              onChange={(ev: React.ChangeEvent<HTMLSelectElement>): void =>
+                setRulesFilter(
+                  ev.target.value as
+                    | "all"
+                    | "permanent_exe"
+                    | "shortcut_only"
+                    | "net_blocked"
+                    | "net_allowed",
+                )
+              }
+            >
+              <option value="all">All rules ({sandboxApps.length})</option>
+              <option value="permanent_exe">
+                Normal .EXE wrapped ({sandboxApps.filter((r) => r.ifeo_intercept_enabled).length})
+              </option>
+              <option value="shortcut_only">
+                Shortcut wrappers ({sandboxApps.filter((r) => !r.ifeo_intercept_enabled).length})
+              </option>
+              <option value="net_blocked">
+                Internet blocked ({sandboxApps.filter((r) => !r.allow_network).length})
+              </option>
+              <option value="net_allowed">
+                Internet allowed ({sandboxApps.filter((r) => r.allow_network).length})
+              </option>
+            </select>
+          </div>
+        )}
 
         {groupedSavedRules.length === 0 ? (
           <p className="text-sm text-[var(--ui-muted)] ui-selectable-text">

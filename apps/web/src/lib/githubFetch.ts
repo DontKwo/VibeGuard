@@ -33,8 +33,75 @@ export function parseGitHubRepoUrl(rawUrl: string): GitHubRepoRef | null {
   if (parts.length >= 4 && parts[2] === "tree") {
     return { owner, repo, branch: parts[3] };
   }
-  // Release asset downloads, blobs, issues, and PR links should scan as URLs, not whole source trees.
+  // Release asset downloads, blobs, issues, and PR links should not scan as source repo trees.
   return null;
+}
+
+const DIRECT_FILE_SUFFIXES = [
+  ".exe",
+  ".msi",
+  ".scr",
+  ".bat",
+  ".cmd",
+  ".ps1",
+  ".vbs",
+  ".hta",
+  ".apk",
+  ".apks",
+  ".xapk",
+  ".ipa",
+  ".dmg",
+  ".pkg",
+  ".deb",
+  ".rpm",
+  ".appimage",
+  ".sh",
+  ".zip",
+  ".tar.gz",
+  ".tgz",
+  ".7z",
+  ".rar",
+  ".dll",
+];
+
+export function looksLikeDownloadableFileUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const lowerPath = parsed.pathname.toLowerCase();
+    return DIRECT_FILE_SUFFIXES.some((ext) => lowerPath.endsWith(ext));
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchDownloadUrlInBrowser(
+  rawUrl: string,
+  onProgress?: (status: string) => void,
+): Promise<{ fileName: string; bytes: Uint8Array } | null> {
+  if (!looksLikeDownloadableFileUrl(rawUrl)) {
+    return null;
+  }
+  onProgress?.("Downloading linked file privately for inspection...");
+  try {
+    const res = await fetch(rawUrl, { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) {
+      return null;
+    }
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    if (ct.includes("text/html") || ct.includes("application/xhtml+xml")) {
+      return null;
+    }
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > 256 * 1024 * 1024) {
+      return null;
+    }
+    const parsed = new URL(rawUrl);
+    const leaf = decodeURIComponent(parsed.pathname.split("/").pop() || "downloaded.bin") || "downloaded.bin";
+    return { fileName: leaf, bytes: buf };
+  } catch {
+    // Third-party host blocked browser CORS; caller falls back to URL inspection.
+    return null;
+  }
 }
 
 export async function fetchPublicGitHubRepo(

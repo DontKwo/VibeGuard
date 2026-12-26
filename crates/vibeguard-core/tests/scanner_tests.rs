@@ -344,3 +344,26 @@ fn passes_all_dontkwo_repos_download_links_and_release_archives() {
     let zip_report = scanner.scan_bytes("VaultPilot-Windows.zip", &release_zip, None, &[]);
     assert_eq!(zip_report.verdict, Verdict::NoThreatsFound, "zip findings: {:?}", zip_report.findings);
 }
+
+#[test]
+fn permissive_pe_handles_large_resource_or_overlay_without_false_parse_error() {
+    let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()).expect("scanner");
+    // Minimal PE32+ header pointing to an out-of-range attribute certificate table entry, like some NSIS/Office overlays.
+    let mut pe = vec![0u8; 512];
+    pe[0] = b'M';
+    pe[1] = b'Z';
+    pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+    // AMD64 machine, 0 sections, OptionalHeader size = 0xF0, PE32+ magic = 0x020B
+    pe[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+    pe[0x94..0x96].copy_from_slice(&0x00f0u16.to_le_bytes());
+    pe[0x96..0x98].copy_from_slice(&0x0022u16.to_le_bytes());
+    pe[0x98..0x9a].copy_from_slice(&0x020bu16.to_le_bytes());
+    // Certificate data directory at optional + 0x90 -> file offset 0x98 + 0x90 = 0x128: spoof EOF size
+    pe[0x128..0x12c].copy_from_slice(&0x01f0u32.to_le_bytes());
+    pe[0x12c..0x130].copy_from_slice(&0x9000u32.to_le_bytes());
+
+    let report = scanner.scan_bytes("signed_overlay_app.exe", &pe, None, &[]);
+    assert!(!report.findings.iter().any(|f| f.id == "BIN_PARSE_ERROR"));
+    assert_eq!(report.verdict, Verdict::NoThreatsFound, "findings: {:?}", report.findings);
+}

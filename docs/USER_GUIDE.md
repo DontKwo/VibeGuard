@@ -14,12 +14,11 @@ VibeGuard helps you inspect software before running it and control network acces
   - `No threats found`: Checked bytes matched no known malicious rules or suspicious heuristics. This does not guarantee safety.
   - `Not fully checked`: Size, archive depth, encryption, or container limits prevented inspecting every inner byte.
 
-## 2. Network, Process, Admin & Sandbox Tabs
+## 2. Check Files, Internet & Admin, and Safe Sandbox Tabs
 
-- **Network Control**: Block apps or groups on Wi-Fi, wired, or mobile data with automatic disconnect/reconnect timers and an instant **Panic Lockdown** + **Undo All** restore.
-- **Processes**: View parent/child trees and automatic groups by publisher, folder, or process tree (similar-name matches are marked `Hint only`). Freeze, resume, or stop groups while critical OS processes remain locked.
-- **Admin & Startup**: Audit elevated processes and startup tasks. Because OS kernels cannot strip privileges from an already-running process, use **Freeze**, **Terminate**, or **Restart unelevated**.
-- **Sandboxes**: Launch apps or repository builds using strict presets (`Strict Offline`, `Build Repo`, `Browser / Document`). VibeGuard never falls back silently to unsandboxed execution.
+- **Check Files**: Drop files, installers, archives, shortcuts, or folders, paste website links or direct `.exe`/installer download links, or batch-scan installed applications (`My Installed Apps`, `All Program Folders`, or `Everything`).
+- **Internet & Admin**: Manage outbound Internet rules and Administrator privileges in one consolidated screen. Filter by blocked status (`Internet blocked`, `Admin blocked`, `Blocked in both`, `Not blocked`), group apps by similarity, pause blocks temporarily, unlock Admin once per session, or use **Block All Internet** + **Undo All**.
+- **Safe Sandbox**: Filter and group apps by sandbox status (`Permanent .EXE wrapped`, `Safe Shortcut wrapper`, or `Not sandboxed yet`), bundle multiple programs under shared rules, and launch isolated with strict memory, timer, clipboard, and network limits.
 
 ## 3. Recovery Mode
 

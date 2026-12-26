@@ -5,7 +5,7 @@ use vibeguard_core::Scanner;
 use vibeguard_core::types::{EngineProfile, ScanLimits, Verdict};
 use vibeguard_platform::elevation::try_dispatch_privileged_op;
 use vibeguard_platform::network::{clear_network_block, set_panic_lockdown};
-use vibeguard_platform::resolve::scan_disk_target;
+use vibeguard_platform::resolve::{scan_disk_target, scan_url_with_config};
 use vibeguard_platform::sandbox::{remove_sandbox_rule_artifacts, try_dispatch_sandbox_cli};
 use vibeguard_platform::virustotal::lookup_virustotal_hash;
 use vibeguard_platform::{build_runtime_eicar, detect_capabilities};
@@ -121,11 +121,23 @@ fn run_scan(path: &Path) -> ExitCode {
     let Ok(scanner) = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default()) else {
         return ExitCode::from(2);
     };
-    let report = match scan_disk_target(&scanner, path) {
-        Ok(res) => res,
-        Err(err) => {
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{err}\n").as_bytes());
-            return ExitCode::from(1);
+    let target_raw = path.to_string_lossy();
+    let target_str = target_raw.as_ref();
+    let report = if target_str.starts_with("http://") || target_str.starts_with("https://") {
+        match scan_url_with_config(&scanner, target_str, &vibeguard_core::types::ScanToolConfig::default()) {
+            Ok(res) => res,
+            Err(err) => {
+                let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{err}\n").as_bytes());
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        match scan_disk_target(&scanner, path) {
+            Ok(res) => res,
+            Err(err) => {
+                let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{err}\n").as_bytes());
+                return ExitCode::from(1);
+            }
         }
     };
     if let Ok(json) = serde_json::to_string_pretty(&report) {

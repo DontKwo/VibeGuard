@@ -4,7 +4,6 @@ import {
   Download,
   ExternalLink,
   Moon,
-  Network,
   RotateCcw,
   Shield,
   ShieldAlert,
@@ -13,13 +12,17 @@ import {
   Unlock,
   UserCheck,
 } from "lucide-react";
-import { AdminRightsPanel } from "./components/AdminRightsPanel";
+import { AppControlsPanel, type ControlTargetMode } from "./components/AppControlsPanel";
 import type { BatchProgressState } from "./components/InstalledProgramsPanel";
 import { IconCrossfade, MaskRevealDialog, useConfirmPulse } from "./components/MotionPrimitives";
-import { NetworkFirewallPanel } from "./components/NetworkFirewallPanel";
 import { SandboxPanel } from "./components/SandboxPanel";
 import { ScannerWorkspace, type CheckMode } from "./components/ScannerWorkspace";
-import { fetchPublicGitHubRepo, parseGitHubRepoUrl } from "./lib/githubFetch";
+import {
+  fetchDownloadUrlInBrowser,
+  fetchPublicGitHubRepo,
+  looksLikeDownloadableFileUrl,
+  parseGitHubRepoUrl,
+} from "./lib/githubFetch";
 import { buildReportFilename, formatReportMarkdown, serializeReportJson } from "./lib/reportExport";
 import { createRuntimeBridge, type RuntimeBridge } from "./lib/scannerBridge";
 import { NATIVE_DOWNLOAD_LINKS, UI_STRINGS, defaultScanToolConfig } from "./strings";
@@ -40,7 +43,7 @@ import type {
   VirusTotalReview,
 } from "./types";
 
-type ActiveTab = "check" | "network" | "admin" | "sandbox";
+type ActiveTab = "check" | "controls" | "sandbox";
 
 function VibeGuardLogoMark(): React.ReactElement {
   return (
@@ -136,6 +139,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
   const [adminSnap, setAdminSnap] = useState<AdminSnapshot | null>(null);
   const [sessionUnlocked, setSessionUnlocked] = useState<boolean>(false);
   const [sandboxInfo, setSandboxInfo] = useState<SandboxInfo | null>(null);
+  const [controlsTargetMode, setControlsTargetMode] = useState<ControlTargetMode>("both");
   const [netAppPath, setNetAppPath] = useState<string>("");
   const [netMedium, setNetMedium] = useState<string>("all");
   const [netRules, setNetRules] = useState<SystemFirewallRule[]>([]);
@@ -281,11 +285,10 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
     if (bridge.mode !== "desktop") {
       return;
     }
-    if (activeTab === "network") {
+    if (activeTab === "controls") {
       void refreshNetworkRules().catch((err: unknown) =>
         setErrorText(err instanceof Error ? err.message : String(err)),
       );
-    } else if (activeTab === "admin") {
       void refreshAdminSnapshot().catch((err: unknown) =>
         setErrorText(err instanceof Error ? err.message : String(err)),
       );
@@ -325,7 +328,7 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       setVtChecking(true);
       try {
         const res =
-          targetUrl || scanned.detected_type === "web_url"
+          scanned.detected_type === "web_url"
             ? await bridge.checkVirusTotalUrl(targetUrl || scanned.target_name, key, Boolean(key))
             : await bridge.checkVirusTotal(scanned.sha256, key);
         setVtReview(res);
@@ -439,12 +442,42 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
             result.truncated_reason = fetched.truncatedNote;
           }
           setStatusNote(null);
+          setLastScannedUrl(raw);
+        } else if (bridge.mode === "browser" && looksLikeDownloadableFileUrl(raw)) {
+          const downloaded = await fetchDownloadUrlInBrowser(raw, (msg) => setStatusNote(msg));
+          setStatusNote(null);
+          if (downloaded) {
+            result = await bridge.scanBytes(downloaded.fileName, downloaded.bytes, scanConfig);
+            if (!result.origin_hint) {
+              result.origin_hint = `Downloaded from ${raw}`;
+            }
+            setLastScannedUrl(null);
+          } else {
+            result = await bridge.scanUrl(raw, scanConfig);
+            result.tool_checks = [
+              ...(result.tool_checks || []),
+              {
+                id: "url_download",
+                label: "Remote File Fetch & Scan",
+                description: "Downloads remote installers or files safely without executing them.",
+                status: "unavailable",
+                summary:
+                  "This server blocked direct browser download (CORS). Use the VibeGuard Desktop app to download & inspect the actual binary bytes cleanly.",
+              },
+            ];
+            setLastScannedUrl(raw);
+          }
         } else {
-          result = await bridge.scanUrl(raw);
+          if (bridge.mode === "desktop") {
+            setStatusNote("Fetching & inspecting linked target cleanly (never executes)...");
+          }
+          result = await bridge.scanUrl(raw, scanConfig);
+          setStatusNote(null);
+          setLastScannedUrl(result.detected_type === "web_url" ? raw : null);
         }
         setReport(result);
         triggerPulse();
-        void maybeAutoFetchVirusTotal(result, raw);
+        void maybeAutoFetchVirusTotal(result, result.detected_type === "web_url" ? raw : null);
       } catch (err) {
         setErrorText(err instanceof Error ? err.message : String(err));
       } finally {
@@ -597,24 +630,17 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
       Icon: ShieldCheck,
     },
     {
-      id: "network",
-      testId: "nav.network",
-      label: UI_STRINGS.tabs.network,
-      tip: "Block or temporarily allow apps from going online",
-      Icon: Network,
-    },
-    {
-      id: "admin",
-      testId: "nav.admin",
-      label: UI_STRINGS.tabs.admin,
-      tip: "Control which apps and background tasks have Admin rights",
+      id: "controls",
+      testId: "nav.controls",
+      label: UI_STRINGS.tabs.controls,
+      tip: "Block or allow internet access and control Admin rights together or individually",
       Icon: UserCheck,
     },
     {
       id: "sandbox",
       testId: "nav.sandbox",
       label: UI_STRINGS.tabs.sandbox,
-      tip: "Run apps safely inside a restricted sandbox bubble",
+      tip: "Run questionable apps inside an isolated safety bubble",
       Icon: Box,
     },
   ];
@@ -658,39 +684,24 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
             </button>
             <button
               type="button"
-              data-testid="nav.network"
-              aria-pressed={activeTab === "network"}
+              data-testid="nav.controls"
+              aria-pressed={activeTab === "controls"}
               title={navItems[1].tip}
-              onClick={(): void => setActiveTab("network")}
+              onClick={(): void => setActiveTab("controls")}
               className={
-                activeTab === "network"
-                  ? "ui-btn-primary justify-start border-0 md:w-full"
-                  : "justify-start border-0 text-[var(--ui-muted)] md:w-full"
-              }
-            >
-              <Network className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{UI_STRINGS.tabs.network}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="nav.admin"
-              aria-pressed={activeTab === "admin"}
-              title={navItems[2].tip}
-              onClick={(): void => setActiveTab("admin")}
-              className={
-                activeTab === "admin"
+                activeTab === "controls"
                   ? "ui-btn-primary justify-start border-0 md:w-full"
                   : "justify-start border-0 text-[var(--ui-muted)] md:w-full"
               }
             >
               <UserCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{UI_STRINGS.tabs.admin}</span>
+              <span>{UI_STRINGS.tabs.controls}</span>
             </button>
             <button
               type="button"
               data-testid="nav.sandbox"
               aria-pressed={activeTab === "sandbox"}
-              title={navItems[3].tip}
+              title={navItems[2].tip}
               onClick={(): void => setActiveTab("sandbox")}
               className={
                 activeTab === "sandbox"
@@ -796,28 +807,48 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
           {statusNote && (
             <div
               role="status"
-              className="rounded-xl border px-4 py-3 text-sm ui-selectable-text"
+              className="flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ui-selectable-text"
               style={{
                 borderColor: "var(--ui-success)",
                 backgroundColor: "var(--ui-success-soft)",
               }}
             >
-              {statusNote}
+              <span>{statusNote}</span>
+              <button
+                type="button"
+                data-testid="status.dismiss"
+                title="Dismiss status message"
+                onClick={(): void => setStatusNote(null)}
+                className="border-0 bg-transparent text-xs text-[var(--ui-muted)]"
+              >
+                Dismiss
+              </button>
             </div>
           )}
 
           {errorText && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-xl border px-4 py-3 text-sm ui-selectable-text"
+              className="flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ui-selectable-text"
               style={{
                 borderColor: "var(--ui-danger)",
                 backgroundColor: "var(--ui-danger-soft)",
                 color: "var(--ui-danger)",
               }}
             >
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{errorText}</span>
+              <div className="flex items-start gap-2">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{errorText}</span>
+              </div>
+              <button
+                type="button"
+                data-testid="error.dismiss"
+                title="Dismiss alert"
+                onClick={(): void => setErrorText(null)}
+                className="border-0 bg-transparent text-xs text-[var(--ui-danger)]"
+              >
+                Dismiss
+              </button>
             </div>
           )}
 
@@ -906,7 +937,8 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               }}
               onSendToNetwork={(exePath): void => {
                 setNetAppPath(exePath);
-                setActiveTab("network");
+                setControlsTargetMode("internet");
+                setActiveTab("controls");
               }}
               onRefreshPrograms={(): void => {
                 void refreshInstalledApps();
@@ -947,8 +979,9 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
             </div>
           )}
 
-          {activeTab === "network" && bridge.mode === "desktop" && (
-            <NetworkFirewallPanel
+          {activeTab === "controls" && bridge.mode === "desktop" && (
+            <AppControlsPanel
+              initialMode={controlsTargetMode}
               appPath={netAppPath}
               onChangeAppPath={setNetAppPath}
               medium={netMedium}
@@ -958,8 +991,13 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
               tierCounts={tierCounts}
               onChangeAppTier={setAppListTier}
               rules={netRules}
+              snapshot={adminSnap}
               sessionUnlocked={sessionUnlocked}
+              onRefreshAll={async (): Promise<void> => {
+                await Promise.all([refreshNetworkRules(), refreshAdminSnapshot()]);
+              }}
               onUnlockSession={handleUnlockSession}
+              onLockSession={handleLockSession}
               onBrowseExe={async (): Promise<void> => {
                 const picked = await bridge.pickExecutable();
                 if (picked) {
@@ -1000,6 +1038,20 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                 await refreshNetworkRules();
                 triggerPulse();
               }}
+              onGrantTempAdmin={async (exePath, durationSecs, launchNow): Promise<void> => {
+                setErrorText(null);
+                const msg = await bridge.grantAdminTemp(exePath, durationSecs, launchNow);
+                setStatusNote(msg);
+                await refreshAdminSnapshot();
+                triggerPulse();
+              }}
+              onGrantBatch={async (exePaths, durationSecs): Promise<void> => {
+                setErrorText(null);
+                const msg = await bridge.grantAdminBatch(exePaths, durationSecs);
+                setStatusNote(msg);
+                await refreshAdminSnapshot();
+                triggerPulse();
+              }}
               onToggleRule={async (ruleName, enable): Promise<void> => {
                 setErrorText(null);
                 const msg = await bridge.toggleOsFirewallRule(ruleName, enable);
@@ -1018,37 +1070,6 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                 setStatusNote(msg);
                 await refreshNetworkRules();
               }}
-              onRefreshRules={refreshNetworkRules}
-              onPanicLockdown={(): void =>
-                setPendingConfirm({
-                  label: "Block all internet traffic across your computer right now?",
-                  run: async (): Promise<void> => {
-                    const msg = await bridge.setPanicLockdown(true);
-                    setStatusNote(msg);
-                    await refreshNetworkRules();
-                  },
-                })
-              }
-              onUndoAll={async (): Promise<void> => {
-                const cleared = await bridge.undoAll();
-                setStatusNote(`Cleared ${cleared} active VibeGuard rule(s).`);
-                await refreshNetworkRules();
-              }}
-            />
-          )}
-
-          {activeTab === "admin" && bridge.mode === "desktop" && (
-            <AdminRightsPanel
-              snapshot={adminSnap}
-              installedApps={tieredInstalledApps}
-              appTier={appListTier}
-              tierCounts={tierCounts}
-              onChangeAppTier={setAppListTier}
-              sessionUnlocked={sessionUnlocked}
-              onRefresh={refreshAdminSnapshot}
-              onUnlockSession={handleUnlockSession}
-              onLockSession={handleLockSession}
-              onBrowseExecutable={(): Promise<string | null> => bridge.pickExecutable()}
               onRevokeHolder={async (holder: AdminHolderEntry, durationSecs): Promise<void> => {
                 setErrorText(null);
                 const target = holder.executable_path || holder.detail;
@@ -1080,36 +1101,6 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                 setStatusNote(msg);
                 await refreshAdminSnapshot();
               }}
-              onGrantTempAdmin={async (exePath, durationSecs, launchNow): Promise<void> => {
-                setErrorText(null);
-                const msg = await bridge.grantAdminTemp(exePath, durationSecs, launchNow);
-                setStatusNote(msg);
-                await refreshAdminSnapshot();
-              }}
-              onGrantBatch={async (exePaths, durationSecs): Promise<void> => {
-                setErrorText(null);
-                const msg = await bridge.grantAdminBatch(exePaths, durationSecs);
-                setStatusNote(msg);
-                await refreshAdminSnapshot();
-              }}
-              onCombinedGrantAndNet={async (
-                exePaths,
-                netAction,
-                adminAction,
-                durationSecs,
-              ): Promise<void> => {
-                setErrorText(null);
-                const msg = await bridge.applyCombinedAppAccess(
-                  exePaths,
-                  netAction,
-                  netMedium,
-                  adminAction,
-                  durationSecs,
-                );
-                setStatusNote(msg);
-                await refreshAdminSnapshot();
-                await refreshNetworkRules();
-              }}
               onFreezePid={async (pid, name): Promise<void> => {
                 setPendingConfirm({
                   label: `Pause running program ${name}?`,
@@ -1129,6 +1120,21 @@ export default function App({ bridgeOverride }: { bridgeOverride?: RuntimeBridge
                     await refreshAdminSnapshot();
                   },
                 });
+              }}
+              onPanicLockdown={(): void =>
+                setPendingConfirm({
+                  label: "Block all internet traffic across your computer right now?",
+                  run: async (): Promise<void> => {
+                    const msg = await bridge.setPanicLockdown(true);
+                    setStatusNote(msg);
+                    await refreshNetworkRules();
+                  },
+                })
+              }
+              onUndoAll={async (): Promise<void> => {
+                const cleared = await bridge.undoAll();
+                setStatusNote(`Cleared ${cleared} active VibeGuard rule(s).`);
+                await Promise.all([refreshNetworkRules(), refreshAdminSnapshot()]);
               }}
             />
           )}

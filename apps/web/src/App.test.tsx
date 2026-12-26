@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { toDurationSeconds } from "./components/DurationPicker";
 import { sortProgramsBySeverity } from "./components/InstalledProgramsPanel";
-import { parseGitHubRepoUrl } from "./lib/githubFetch";
+import { parseGitHubRepoUrl, looksLikeDownloadableFileUrl } from "./lib/githubFetch";
+import { normalizeExeKey } from "./lib/pathNorm";
 import { formatReportMarkdown } from "./lib/reportExport";
 import {
   buildVirusTotalFileUrl,
@@ -106,7 +107,7 @@ describe("VibeGuard browser helpers", () => {
     expect(NATIVE_DOWNLOAD_LINKS.some((entry) => entry.platform.includes("Browser"))).toBe(true);
     expect(Object.values(UI_STRINGS.pageGuides).every((text) => text.trim().length > 20)).toBe(true);
     expect(Object.values(UI_STRINGS.tooltips).every((text) => text.trim().length >= 12)).toBe(true);
-    expect(Object.keys(UI_STRINGS.tabs)).toEqual(["check", "network", "admin", "sandbox"]);
+    expect(Object.keys(UI_STRINGS.tabs)).toEqual(["check", "controls", "sandbox"]);
     expect(defaultScanToolConfig().depth).toBe("deep");
     expect(defaultScanToolConfig("quick").use_archive_unpack).toBe(false);
     expect(defaultScanToolConfig("deep").use_virustotal).toBe(true);
@@ -151,5 +152,17 @@ describe("VibeGuard browser helpers", () => {
       "w.exe": mkReport("suspicious"),
     });
     expect(sorted.map((a) => a.name)).toEqual(["BadApp", "WarnApp", "CleanApp", "UnscannedApp"]);
+  });
+
+  it("detects direct executable download URLs and normalizes executable paths", () => {
+    expect(
+      looksLikeDownloadableFileUrl(
+        "https://github.com/DontKwo/VibeGuard/releases/latest/download/VibeGuard-Windows-Setup.exe",
+      ),
+    ).toBe(true);
+    expect(looksLikeDownloadableFileUrl("https://github.com/DontKwo/VibeGuard")).toBe(false);
+    expect(normalizeExeKey(' "Apps/Arduino IDE/Arduino IDE.exe" ')).toBe(
+      "apps\\arduino ide\\arduino ide.exe",
+    );
   });
 });

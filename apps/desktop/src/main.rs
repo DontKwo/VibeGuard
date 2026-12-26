@@ -28,7 +28,7 @@ use vibeguard_platform::process_ctrl::{
     preview_group_action,
 };
 use vibeguard_platform::resolve::{
-    resolve_target_executable_string, scan_disk_target_with_config,
+    resolve_target_executable_string, scan_disk_target_with_config, scan_url_with_config,
 };
 use vibeguard_platform::sandbox::{
     InstalledAppCandidate, IsolationStrength, SandboxPolicy, create_sandbox_wrapper_and_shortcut,
@@ -198,9 +198,13 @@ async fn scan_path_ipc(path: String, config: Option<ScanToolConfig>) -> Result<S
 }
 
 #[tauri::command]
-fn scan_url_ipc(url: String) -> Result<ScanReport, String> {
-    let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default())?;
-    scanner.scan_url(&url)
+async fn scan_url_ipc(url: String, config: Option<ScanToolConfig>) -> Result<ScanReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let scanner = Scanner::new(EngineProfile::DesktopFull, ScanLimits::default())?;
+        scan_url_with_config(&scanner, &url, &config.unwrap_or_default())
+    })
+    .await
+    .map_err(|err| format!("URL scan task aborted: {err}"))?
 }
 
 #[tauri::command]
