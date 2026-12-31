@@ -1,0 +1,11 @@
+[package]
+name = "vibeguardd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Minimal privileged helper daemon accepting fixed schema-validated commands for VibeGuard"
+
+[dependencies]
+serde_json = { workspace = true }
+vibeguard-platform = { path = "../vibeguard-platform" }
+vibeguard-policy = { path = "../vibeguard-policy" }

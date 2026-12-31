@@ -1,0 +1,15 @@
+[linter]
+profile = "strict"
+level = "strict"
+diff_only = false
+
+[ui]
+frameworks = ["web"]
+ui_globs = ["apps/web/src/**/*.tsx", "apps/web/src/**/*.ts"]
+evidence_path = "ui_evidence.json"
+theme_files = ["apps/web/src/styles/themeTokens.css"]
+id_pattern = "^[a-z0-9_]+\\.[a-z0-9_]+$"
+
+[project]
+name = "VibeGuard"
+repo = "DontKwo/VibeGuard"
