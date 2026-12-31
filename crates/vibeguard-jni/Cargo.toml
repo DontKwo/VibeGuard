@@ -9,6 +9,6 @@ description = "Android JNI bridge for VibeGuard Rust static scanner"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-jni = "0.21.1"
+jni = "0.22.5"
 serde_json = { workspace = true }
 vibeguard-core = { path = "../vibeguard-core" }
